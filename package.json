@@ -26,6 +26,7 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "dotenv": "^16.4.7",
     "hyperframes": "^0.9.104",
+    "katex": "^0.16.47",
     "zod": "^4.2.0"
   },
   "devDependencies": {

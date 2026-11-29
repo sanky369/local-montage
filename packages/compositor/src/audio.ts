@@ -62,6 +62,10 @@ export async function transcribeAudio(audioOrVideoPath: string): Promise<Transcr
 
     // Invoke hyperframes.mjs directly via process.execPath (no shell: true, safe on paths with spaces)
     const hfScript = path.join(REPO_ROOT, 'node_modules', 'hyperframes', 'bin', 'hyperframes.mjs');
+    const sidecar = path.join(path.dirname(absPath), 'transcript.json');
+    const sidecarExisted = fs.existsSync(sidecar);
+    // Only a sidecar this call created may be deleted; any other path is treated as pre-existing.
+    const transcriptExisted = (p: string) => (path.resolve(p) === sidecar ? sidecarExisted : true);
     const { stdout } = await execFileAsync(
       process.execPath,
       [hfScript, 'transcribe', absPath, '--json', '--no-runtime-install'],
@@ -81,7 +85,21 @@ export async function transcribeAudio(audioOrVideoPath: string): Promise<Transcr
           `Install one with: npx ${raw.install || 'hyperframes models install parakeet'}`,
       );
     }
-    const words: TranscriptWord[] = (raw.words || []).map((w: any) => ({
+    // Newer CLIs (parakeet engine) print only a summary and write the words to raw.transcriptPath,
+    // which lands next to the audio file. Read it, and remove it if this call created it.
+    let rawWords: any[] = raw.words || [];
+    if (!rawWords.length && typeof raw.transcriptPath === 'string' && fs.existsSync(raw.transcriptPath)) {
+      const parsed = JSON.parse(fs.readFileSync(raw.transcriptPath, 'utf8'));
+      rawWords = Array.isArray(parsed) ? parsed : parsed.words || [];
+      if (!transcriptExisted(raw.transcriptPath)) {
+        try {
+          fs.rmSync(raw.transcriptPath, { force: true });
+        } catch {
+          // left in place: harmless sidecar
+        }
+      }
+    }
+    const words: TranscriptWord[] = rawWords.map((w: any) => ({
       word: String(w.word || w.text || '').trim(),
       start: Number(w.start ?? w.startSec ?? 0),
       end: Number(w.end ?? w.endSec ?? 0),
