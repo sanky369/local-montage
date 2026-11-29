@@ -335,3 +335,87 @@ def scatter_instances(
         col.objects.link(inst)
         created.append(inst)
     return created
+
+
+def add_cinematic_finish(
+    scene: bpy.types.Scene | None = None,
+    motion_blur: bool = True,
+    shutter: float = 0.5,
+    streaks: float = 0.0,
+    streak_count: int = 6,
+    lens_distortion: float = -0.012,
+    dispersion: float = 0.006,
+    vignette: float = 0.25,
+) -> dict:
+    """Camera-like finishing after setup_cinematic_render(): motion blur, star streaks on highlights,
+    barrel lens distortion with chromatic fringing, and a soft vignette. Cheap on both engines.
+
+    shutter: fraction of a frame the shutter is open (0.5 = 180-degree film look).
+    streaks: strength of star/anamorphic glints on bright highlights (0 = off, ~0.15 subtle).
+    lens_distortion: negative = barrel (wide lens), positive = pincushion; keep within +-0.05.
+    dispersion: chromatic aberration at the frame edges; keep under ~0.02.
+    vignette: 0..1 darkening of the corners.
+    Blender 5.x only (compositor node groups); on 4.x it sets motion blur and returns.
+    """
+    sc = scene or bpy.context.scene
+    sc.render.use_motion_blur = bool(motion_blur)
+    sc.render.motion_blur_shutter = float(shutter)
+    if motion_blur and hasattr(sc, "eevee") and hasattr(sc.eevee, "motion_blur_steps"):
+        sc.eevee.motion_blur_steps = max(sc.eevee.motion_blur_steps, 2)
+
+    nt = getattr(sc, "compositing_node_group", None)
+    if bpy.app.version < (5, 0, 0) or nt is None:
+        return {"motion_blur": motion_blur, "compositor": False}
+
+    out = next((n for n in nt.nodes if n.bl_idname == "NodeGroupOutput"), None)
+    if out is None or not out.inputs["Image"].is_linked:
+        return {"motion_blur": motion_blur, "compositor": False}
+    # Re-running replaces the previous finish nodes
+    for n in [n for n in nt.nodes if n.name.startswith("Finish_")]:
+        nt.nodes.remove(n)
+    out = next(n for n in nt.nodes if n.bl_idname == "NodeGroupOutput")
+    src = out.inputs["Image"].links[0].from_socket
+
+    def node(kind, name):
+        n = nt.nodes.new(kind)
+        n.name = name
+        return n
+
+    if streaks > 0:
+        g = node("CompositorNodeGlare", "Finish_Streaks")
+        g.inputs["Type"].default_value = "Streaks"
+        g.inputs["Threshold"].default_value = 1.0
+        g.inputs["Strength"].default_value = float(streaks)
+        g.inputs["Streaks"].default_value = int(streak_count)
+        g.inputs["Streaks Angle"].default_value = 0.35
+        nt.links.new(src, g.inputs["Image"])
+        src = g.outputs["Image"]
+
+    if lens_distortion or dispersion:
+        ld = node("CompositorNodeLensdist", "Finish_Lens")
+        ld.inputs["Distortion"].default_value = float(lens_distortion)
+        ld.inputs["Dispersion"].default_value = float(dispersion)
+        ld.inputs["Fit"].default_value = True  # scale up so barrel distortion leaves no black corners
+        nt.links.new(src, ld.inputs["Image"])
+        src = ld.outputs["Image"]
+
+    if vignette > 0:
+        mask = node("CompositorNodeEllipseMask", "Finish_VignetteMask")
+        mask.inputs["Size"].default_value = (0.82, 0.82)
+        soft = node("CompositorNodeBlur", "Finish_VignetteSoft")
+        soft.inputs["Size"].default_value = (220.0, 220.0)
+        nt.links.new(mask.outputs["Mask"], soft.inputs["Image"])
+        mix = node("ShaderNodeMix", "Finish_Vignette")
+        mix.data_type = "RGBA"
+        mix.blend_type = "MULTIPLY"
+        # ShaderNodeMix has one A/B/Result socket per data type; pick the colour ones
+        fac = next(s for s in mix.inputs if s.name == "Factor" and s.type == "VALUE")
+        a = next(s for s in mix.inputs if s.name == "A" and s.type == "RGBA")
+        b = next(s for s in mix.inputs if s.name == "B" and s.type == "RGBA")
+        fac.default_value = float(vignette)
+        nt.links.new(src, a)
+        nt.links.new(soft.outputs["Image"], b)
+        src = next(s for s in mix.outputs if s.type == "RGBA")
+
+    nt.links.new(src, out.inputs["Image"])
+    return {"motion_blur": motion_blur, "compositor": True}

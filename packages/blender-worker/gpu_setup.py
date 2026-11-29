@@ -54,8 +54,16 @@ def configure_cycles_gpu(scene: bpy.types.Scene) -> tuple[str, list[str]]:
     if hasattr(scene.cycles, "use_denoising"):
         scene.cycles.use_denoising = True
     if hasattr(scene.cycles, "denoiser"):
+        # OptiX denoising on NVIDIA RTX (fast, runs on the GPU); OpenImageDenoise everywhere else
+        for denoiser in (("OPTIX", "OPENIMAGEDENOISE") if selected_backend == "OPTIX" else ("OPENIMAGEDENOISE",)):
+            try:
+                scene.cycles.denoiser = denoiser
+                break
+            except Exception:
+                continue
+    if hasattr(scene.cycles, "denoising_input_passes"):
         try:
-            scene.cycles.denoiser = "OPENIMAGEDENOISE"
+            scene.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
         except Exception:
             pass
 

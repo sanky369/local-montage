@@ -53,8 +53,10 @@ export type TransitionIn = z.infer<typeof TransitionInSchema>;
 
 export const VideoClipSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['blender', 'hyperframes', 'footage', 'image']),
+  type: z.enum(['blender', 'hyperframes', 'manim', 'footage', 'image']),
   sourcePath: z.string().min(1),
+  /** manim only: Scene class to render when the file defines more than one */
+  scene: z.string().optional(),
   startSec: z.number().nonnegative().default(0),
   durationSec: z.number().positive(),
   inSec: z.number().nonnegative().optional(),
@@ -71,14 +73,16 @@ export type VideoClip = z.infer<typeof VideoClipSchema>;
 
 export const OverlayClipSchema = z.object({
   id: z.string().min(1),
-  type: z.enum(['hyperframes', 'image', 'video']),
+  type: z.enum(['hyperframes', 'manim', 'image', 'video']),
   sourcePath: z.string().min(1),
+  /** manim only: Scene class to render when the file defines more than one */
+  scene: z.string().optional(),
   startSec: z.number().nonnegative(),
   durationSec: z.number().positive(),
   x: z.union([z.number(), z.string()]).default(0),
   y: z.union([z.number(), z.string()]).default(0),
   opacity: z.number().min(0).max(1).default(1),
-  /** "frame" scales the overlay to fill the timeline frame; "native" keeps its own pixel size. Default: frame for hyperframes, native otherwise. */
+  /** "frame" scales the overlay to fill the timeline frame; "native" keeps its own pixel size. Default: frame for hyperframes and manim, native otherwise. */
   fit: z.enum(['frame', 'native']).optional(),
   deps: z.array(z.string()).optional(),
   transparent: z.boolean().default(true),

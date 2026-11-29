@@ -21,6 +21,22 @@ npm run build
 npm run doctor
 ```
 
+### Optional extras
+
+`npm run doctor` also reports optional tools that widen what films can show. `npm run doctor -- --fix` installs whichever are missing (about 0.5 GB in total, mostly the MakeHuman asset pack and Manim):
+
+| Extra | Used by | What it adds |
+|---|---|---|
+| Camera Shakify (Blender extension) | `helpers.camera_fx` | Hand-held camera feel |
+| Molecular Nodes (Blender extension) | `helpers.molecules` | Real proteins, DNA, molecules from the Protein Data Bank |
+| MPFB + MakeHuman CC0 asset pack | `helpers.people` | Rigged, dressed human figures; Mixamo animations |
+| BlenderGIS (add-on) | `bpy.ops.importgis.*` | GeoTIFF / shapefile / OSM file import |
+| Manim (in `.tools/manim-venv`) | `"type": "manim"` clips | 3Blue1Brown-style math animation clips and overlays |
+| Parakeet speech model | `audio_transcribe` | Word-level narration timings |
+| KaTeX (npm) | `scripts/add-katex.ts` | Typeset equations in HyperFrames overlays |
+
+No-install helpers: `helpers.polyhaven` (CC0 HDRIs, textures, models), `helpers.terrain` (real elevation, satellite imagery, OpenStreetMap buildings), `lookdev.add_cinematic_finish` (motion blur, glare, lens distortion, vignette). Manim's `MathTex` also needs LaTeX (`winget install MiKTeX.MiKTeX`), which the doctor reports but does not install.
+
 Run the automated test suites:
 
 ```bash

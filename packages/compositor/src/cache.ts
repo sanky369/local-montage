@@ -24,6 +24,8 @@ export interface ShotCacheKeyInput {
   explicitDeps?: string[];
   textureDeps?: string[];
   blenderClient?: BlenderClient;
+  /** Hash only the source file and explicit deps (no Blender import tracing): used for Manim scenes */
+  plainSource?: boolean;
 }
 
 function hashFileInto(hasher: crypto.Hash, absPath: string, label: string): void {
@@ -183,7 +185,7 @@ export async function computeShotCacheKey(
   hasher.update(JSON.stringify(meta) + '\n');
 
   const deps: string[] = [absSource];
-  if (absSource.endsWith('.py') && fs.existsSync(absSource)) {
+  if (!input.plainSource && absSource.endsWith('.py') && fs.existsSync(absSource)) {
     const pyDeps = await resolvePythonDepsWithAst(absSource, input.projectDir, input.blenderClient);
     deps.push(...pyDeps);
     deps.push(...collectLiteralTextureRefs(absSource, input.projectDir));

@@ -11,6 +11,7 @@ import {
   type Timeline,
 } from '@local-montage/shared';
 import { resolveAudioCueFile } from './audio.js';
+import { renderManim } from './manim.js';
 import { BlenderClient, sharedBlenderClient } from './blender-client.js';
 import {
   commitTempToCache,
@@ -248,8 +249,9 @@ async function renderOrFetchShot(opts: {
     height,
     fps,
     mode,
-    engine: clip.engine || timeline.project.defaultEngine,
+    engine: clip.type === 'manim' ? `MANIM:${clip.scene ?? ''}` : clip.engine || timeline.project.defaultEngine,
     samples: clip.samples,
+    plainSource: clip.type === 'manim',
     inSec: clip.inSec,
     outSec: clip.outSec,
     durationSec: clip.durationSec,
@@ -286,7 +288,18 @@ async function renderOrFetchShot(opts: {
   const tempPath = path.join(cacheDir, `.tmp_${hash}_${Date.now()}${ext}`);
 
   try {
-    if (clip.type === 'hyperframes') {
+    if (clip.type === 'manim') {
+      await renderManim(absSrc, {
+        outPath: tempPath,
+        width,
+        height,
+        fps,
+        durationSec: clip.durationSec,
+        transparent,
+        mode,
+        scene: clip.scene,
+      });
+    } else if (clip.type === 'hyperframes') {
       const hfQuality = mode === 'final' ? 'delivery' : 'draft';
       await hfRender(absSrc, {
         outPath: tempPath,
@@ -451,7 +464,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     // 3. Render overlay clips
     const overlayOutputs = new Map<string, string>();
     for (const ov of timeline.tracks.overlays) {
-      if (ov.type === 'hyperframes') {
+      if (ov.type === 'hyperframes' || ov.type === 'manim') {
         const res = await renderOrFetchShot({
           projectDir,
           cacheRoot,
@@ -460,8 +473,9 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
           blender,
           clip: {
             id: ov.id,
-            type: 'hyperframes',
+            type: ov.type,
             sourcePath: ov.sourcePath,
+            scene: ov.scene,
             startSec: ov.startSec,
             durationSec: ov.durationSec,
             deps: ov.deps,
@@ -564,7 +578,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       x: ov.x ?? 0,
       y: ov.y ?? 0,
       opacity: ov.opacity ?? 1,
-      fit: ov.fit ?? (ov.type === 'hyperframes' ? 'frame' : 'native'),
+      fit: ov.fit ?? (ov.type === 'hyperframes' || ov.type === 'manim' ? 'frame' : 'native'),
     }));
 
     const compiled = await compileTimelineToMp4({

@@ -1,27 +1,33 @@
 ---
 name: local-montage
-description: Direct and produce code-driven 3D & 2D motion films locally using Blender 5.3, HyperFrames, FFmpeg, and the local-montage MCP studio.
+description: Direct and produce code-driven 3D & 2D motion films locally using Blender 5.3, HyperFrames, Manim, FFmpeg, and the local-montage MCP studio, including real molecules, terrain, people, and Poly Haven assets for explainers.
 ---
 
 # local-montage Directing Playbook
 
-You are directing films inside `local-montage`, a deterministic, code-driven 3D + motion graphics video studio. Every shot is real code (`shots/*.py` for Blender 3D, `shots/*/index.html` for HyperFrames 2D) compiled onto a single Git-versioned timeline.
+You are directing films inside `local-montage`, a deterministic, code-driven 3D + motion graphics video studio. Every shot is real code (`shots/*.py` for Blender 3D, `shots/*/index.html` for HyperFrames 2D, Manim scene files for math animation) compiled onto a single Git-versioned timeline.
 
 ## 1. Pre-Production & Pacing
 
 - **Pitch 3 visual concepts first** when asked for an open-ended film (vary visual metaphor, camera language, and palette).
+- **Check the toolbox while planning (section 3b):** for each beat, ask whether a real thing would explain it better than an abstraction. That could be a real molecule, a real landscape, a real-world object or room, a person, or a Manim graph. Note the chosen tool per shot in the plan, along with any credits it requires.
 - **Animatic before shaders (> 20s films):** For narrative films longer than 20 seconds, generate a fast `"animatic"` cut (`cut` with `mode: "animatic"`) first so the user can approve story beats, pacing, and camera framing in seconds before committing GPU time to lit 3D renders.
 - **Score & foley are first-class cues:** Plan one continuous music arc plus frame-accurate foley cues in `timeline.json` (`cues` / `tracks.audio`) synced to page turns, strokes, impacts, light reveals, and title drops. Search local SFX with `audio_sfx_search` or generate cached BYOK stems with `audio_generate`.
 
 ## 2. Art Direction Guardrails
 
-- **NEVER model realistic human hands, faces, or bodies in `bpy`.** Coding agents excel at stylized worlds and fail at realistic human anatomy. Use stylized geometric/toy characters (conical cloaks, spheres, capsules, glossy boots), silhouettes, or animated floating objects/tools (e.g., a floating pencil).
-- **Default to `EEVEE_NEXT` for stylized lighting:** Call `lookdev.setup_cinematic_render(scene, engine="EEVEE_NEXT", quality="draft"|"final")` so scenes automatically get `AgX` color management, `AgX - Medium High Contrast`, `Fog Glow` compositor bloom, and EEVEE raytracing + volumetric shadows (5–10x faster locally than Cycles). Reserve `engine="CYCLES"` for physical glass refraction or path-traced caustics.
+- **NEVER model realistic human hands, faces, or bodies in `bpy`.** Coding agents excel at stylized worlds and fail at realistic human anatomy. For stylized films use geometric/toy characters (conical cloaks, spheres, capsules, glossy boots), silhouettes, or animated floating objects/tools (e.g., a floating pencil). When the story genuinely needs a real-looking person (a scientist at a bench, a crowd, an anatomy explainer), generate one with `helpers.people` (section 3b) instead of modeling it.
+- **Default to `EEVEE_NEXT` for stylized lighting:** Call `lookdev.setup_cinematic_render(scene, engine="EEVEE_NEXT", quality="draft"|"final")` so scenes automatically get `AgX` color management, `AgX - Medium High Contrast`, `Fog Glow` compositor bloom, and EEVEE raytracing + volumetric shadows (5–10x faster locally than Cycles).
+- **Use Cycles for hero shots that need real light transport:** glass and liquids (refraction), caustics, soft contact shadows, realistic Poly Haven / MPFB materials in close-up. Set `"engine": "CYCLES"` and `"samples": 128-256` on that clip in `timeline.json` (the cut overrides the script). The worker picks OptiX on NVIDIA RTX GPUs and denoises with OptiX (OpenImageDenoise elsewhere), so 128 samples is usually clean. Keep everything else on EEVEE; mixed-engine timelines are fine.
+- **Finish every 3D shot like a camera would:** after `setup_cinematic_render`, call `lookdev.add_cinematic_finish(scene)` for motion blur (180° shutter), a subtle barrel lens distortion with chromatic fringing, and a soft vignette. Add `streaks=0.1-0.25` for star glints on bright highlights (stars, sparks, lights). It is nearly free on both engines; skip it only for flat diagrams and UI-like shots.
+- **Hand-held feel:** `camera_fx.add_shake(cam, "INVESTIGATION", influence=0.3-0.6, scale=0.3-0.6)` for documentary/observational shots; leave hero orbits and graphic shots steady.
 - **Timeline overrides during `cut`:** `timeline.json` (`project.width`, `project.height`, `project.fps`, `clip.engine`, `clip.samples`) and `cut(mode)` (`animatic` | `draft` | `final`) take precedence over resolution/sample defaults set inside a shot script. Set `clip.samples` explicitly on `timeline.json` when a shot needs high sample counts.
 
 ## 3. Blender 5.3 Helper Signatures (`from helpers import lookdev, animation, textures`)
 
 - `lookdev.setup_cinematic_render(scene=None, engine="EEVEE_NEXT", quality="draft", bloom=True, bloom_threshold=1.0, bloom_strength=0.22, width=None, height=None, fps=None, samples=None)`
+- `lookdev.add_cinematic_finish(scene=None, motion_blur=True, shutter=0.5, streaks=0.0, streak_count=6, lens_distortion=-0.012, dispersion=0.006, vignette=0.25)` — call after `setup_cinematic_render`
+- `camera_fx.add_shake(cam, shake_type="INVESTIGATION", influence=1.0, scale=1.0, speed=1.0, offset=0.0)` — types: `INVESTIGATION` (gentle drift), `THE_CLOSEUP`, `THE_WEDDING`, `WALK_TO_THE_STORE`, `HANDYCAM_RUN`, `OUT_CAR_WINDOW`, `BIKE_ON_GRAVEL_2D`, `SPACESHIP_SHAKE_2D`, `THE_ZEEK_2D`; works with TRACK_TO cameras
 - `lookdev.add_wet_asphalt_floor(size=200.0, puddle_scale=3.5, name="WetAsphaltFloor", z=0.0)`
 - `lookdev.add_world_atmosphere(scene=None, density=0.012, bg_color=(0.008, 0.012, 0.022), volume_color=(0.45, 0.55, 0.72), anisotropy=0.55)`
 - `lookdev.make_procedural_material(preset, name=None, **overrides)` — presets: `"wood_desk"`, `"matte_paper"`, `"clay_toy"`, `"glossy_rubber"`, `"cratered_moon"`, `"emissive_lightbox"`
@@ -34,6 +40,50 @@ You are directing films inside `local-montage`, a deterministic, code-driven 3D 
 - `animation.subtle_handheld(cam, amp=0.012, freq=1.5, start_f=1, end_f=120, step=4)`
 - `animation.animate_stroke_with_tool(curve_obj, tool_obj, start_f, end_f, bevel_depth=0.008, tool_tip_offset=(0, 0, 0))`
 - `textures.apply_image_or_movie_texture(obj, media_path, emissive=False, emissive_strength=2.0, start_frame=1, frame_duration=None, fit_aspect=False, roughness=0.75)`
+
+## 3b. Real-World Content Toolbox
+
+Reach for these whenever the subject is something real. A real protein, mountain range, city, room or person on screen beats a stand-in. Every downloader caches into the project's `assets/` folder on first use, so later cuts and `deliver` work offline. Run `npm run doctor` if a helper says its extension is missing; `npm run doctor -- --fix` installs it.
+
+| The film shows... | Use |
+|---|---|
+| Proteins, enzymes, viruses, DNA/RNA, drugs, any molecule | `helpers.molecules` |
+| A real place: mountains, valleys, coastlines, volcanoes, a city | `helpers.terrain` |
+| Real-world objects, rooms, natural lighting, realistic surfaces | `helpers.polyhaven` |
+| A person (doctor, worker, crowd, body), possibly moving | `helpers.people` (+ a Mixamo animation) |
+| Graphs, plots, geometry, proofs, vectors, number lines | a `"manim"` clip or overlay (section 5) |
+| An equation as a caption or annotation | KaTeX in a HyperFrames overlay (section 4) |
+
+**`from helpers import molecules`** (Molecular Nodes; Protein Data Bank IDs from rcsb.org)
+- `molecules.load(code, style="cartoon", selection=None, color=None, size=3.0, location=(0,0,0))` returns a Molecule; `.object` is the Blender object to animate; `.add_style(style, selection=..., color=...)` layers another look.
+- Styles: `cartoon` / `ribbon` / `surface` for proteins; `ball_and_stick` / `sticks` for DNA and small molecules; `spheres` for every atom. Selections use MDAnalysis syntax: `"protein"`, `"nucleic"`, `"resname HEM"`, `"chainID A"`. Use `selection="nucleic"` for DNA so loose water molecules don't show.
+- Examples: hemoglobin `4HHB` (+ `add_style("spheres", selection="resname HEM", color="#ff5a3c")` for the haem groups), B-DNA `1BNA`, insulin `4INS`, SARS-CoV-2 spike `6VXX`, ATP synthase `5ARA`, GFP `1EMA`.
+- `molecules.load_file(path, ...)` for local `.pdb/.cif/.mol/.sdf`.
+
+**`from helpers import terrain`** (real elevation + satellite imagery + OpenStreetMap)
+- `terrain.add_terrain(lat, lon, radius_km=10, size=20, exaggeration=1.5, resolution=512, imagery=True)`: a square of real landscape centred at the origin, `size` units across, lowest point on z=0. `imagery=False` gives a height-tinted look that suits stylized films. Store `obj["elevation_min_m"]`/`["elevation_max_m"]` in captions.
+- `terrain.add_buildings(lat, lon, radius_m=500, size=20, exaggeration=1.0)`: OSM building footprints extruded to mapped heights; same centre and size line up with `add_terrain`.
+- Use 1.3–2.5 exaggeration for gentle terrain and 1.0–1.5 for the Alps or Himalaya. Light with a low sun (30–45° elevation) for relief.
+- **Credits are required on screen or in the description:** imagery "Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)"; buildings "© OpenStreetMap contributors".
+- BlenderGIS is also installed for GIS files the user provides: `addon_utils.enable("BlenderGIS")`, then `bpy.ops.importgis.georaster(filepath=...)` (GeoTIFF DEM), `.shapefile(filepath=...)`, `.osm_file(filepath=...)`.
+
+**`from helpers import polyhaven`** (CC0, no credit needed; IDs from polyhaven.com URLs)
+- `polyhaven.use_hdri(asset_id, resolution="2k", strength=1.0, rotation_deg=0, visible_to_camera=True)`: realistic image-based lighting and reflections. `visible_to_camera=False` keeps the light but shows black, which suits dark stylized films that still want believable reflections.
+- `polyhaven.texture_material(asset_id, resolution="2k", scale=1.0, displacement=0.0)` returns a full PBR material.
+- `polyhaven.import_model(asset_id, resolution="1k", location=(0,0,0))` returns a list of objects (furniture, props, plants, rocks).
+- `polyhaven.search("forest", kind="hdris"|"textures"|"models")` returns IDs. Good defaults: HDRIs `studio_small_09` (neutral studio), `kloofendal_48d_partly_cloudy_puresky` (outdoor day), `moonless_golf` (night).
+
+**`from helpers import people`** (MPFB/MakeHuman, CC0 assets; returns the armature)
+- `people.create_person(gender=0.5, age=0.5, muscle=0.5, weight=0.5, height=0.5, proportions=0.5, skin="young_caucasian_male", eyes="low-poly", eyebrows="eyebrow001", eyelashes="eyelashes01", hair="short02", clothes=None, rig="mixamo", location=(0,0,0), rotation_z=0.0, name="Person")`
+  - `gender` runs 0 (female) to 1 (male).
+  - `age` 0.5 ≈ 25 years.
+  - `clothes=None` dresses them in a casual suit and shoes.
+  - Vary skin, hair, body and clothes across a cast for a diverse, realistic group.
+  - The asset lists come from `people.list_assets("skins"|"hair"|"clothes"|...)`. Skins include young/middleage/old × african/asian/caucasian × female/male, plus `toon01`. Hair: `afro01 bob01 bob02 braid01 long01 ponytail01 short01-04`. Clothes: `female_casualsuit01/02 female_elegantsuit01 female_sportsuit01 male_casualsuit01-06 male_elegantsuit01 male_worksuit01 shoes01-06 fedora01`.
+- `people.apply_mixamo(rig, "assets/mixamo/<motion>.fbx", start_frame=1, in_place=False)` plays a Mixamo animation on the person.
+  - Mixamo needs the user's free Adobe login, so you cannot download motions yourself. Ask the user to download from mixamo.com with Format **FBX Binary**, Skin **Without Skin**, **24 fps**, and save it under `assets/mixamo/`.
+  - Without a motion, people stand in an A-pose. Frame them mid-shot, or pose bones directly: `rig.pose.bones["mixamorig:RightArm"].rotation_euler`.
+- People are realistic: keep them as supporting elements in explainers. Don't put them in extreme close-up, and use Cycles or EEVEE with a Poly Haven HDRI so the skin reads naturally.
 
 ## 4. HyperFrames 2D Composition Boilerplate
 
@@ -66,7 +116,30 @@ Call `shot_write` with `initHyperframes: true` on `shots/s02_title/index.html`, 
 </html>
 ```
 
+**Equations in overlays (KaTeX):**
+1. After `shot_write`, run `npx tsx scripts/add-katex.ts projects/<slug>/shots/<overlay>` once per overlay folder. It copies KaTeX into the folder's `assets/katex/`, so equations render offline.
+2. Add `<link rel="stylesheet" href="assets/katex/katex.min.css" />` and `<script src="assets/katex/katex.min.js"></script>` to the page.
+3. Render each equation before building the GSAP timeline: ``katex.render(String.raw`E = h\nu`, document.getElementById("eq1"), { displayMode: true })``.
+
+It is synchronous and passes `hyperframes check`. Prefer it for any equation that appears as a caption or label.
+
+**Word-accurate caption timing:** `audio_transcribe` (slug, mediaPath) returns per-word `start`/`end` seconds for narration. Use it to cue captions, highlights and on-screen terms to the exact word instead of guessing.
+
 ## 5. Modular Shots, 2D-to-3D Textures & `timeline.json` Schema
+
+- **Manim clips (`"type": "manim"`)** for anything 3Blue1Brown-style: plotted functions, axes, vectors, geometric constructions, number lines, matrices, step-by-step derivations. Write a normal Manim Community scene file, for example `shots/m01_wave.py` with one `Scene` subclass (or set `"scene": "ClassName"` when the file has several). Use it in either of two places:
+  - **On the video track:** a full-frame clip with Manim's background.
+  - **In `overlays`:** transparent by default, layered over 3D shots with `fit: "frame"`.
+
+  The compositor renders the scene at the timeline's resolution and fps (half size in draft cuts). It holds the last frame if the animation is shorter than `durationSec` and trims it if longer, then caches it like any shot.
+  - LaTeX is not installed by default, so use `Text` / `MarkupText` / `DecimalNumber`, not `MathTex` / `Tex`. Put formulas in a KaTeX overlay, or ask the user to install MiKTeX.
+  - Match the film's palette with hex colors (`color="#46e6ff"`), and keep text above ~30 px font size.
+  - Check the scene before cutting: render a still with `npx tsx scripts/mcp-call.ts`, or run `.tools/manim-venv/Scripts/python -m manim render -s -ql <file>` and inspect the PNG.
+
+  ```json
+  { "id": "m01_wave", "type": "manim", "sourcePath": "shots/m01_wave.py", "durationSec": 6.0 }
+  { "id": "ov_graph", "type": "manim", "sourcePath": "shots/m02_graph.py", "scene": "EnergyLevels", "startSec": 41.0, "durationSec": 5.0 }
+  ```
 
 - Put shared sets/characters under `assets/*.py` (e.g. `assets/desk.py`) and import them from `shots/sXX_*.py`. The worker uses Python's `ast` module to trace transitive `assets.*` imports and texture references so edits invalidate only affected shots.
 - Use `texture_render` (or `textures[]` in `timeline.json`) to render HyperFrames graphics or earlier `shot_mp4` clips into `assets/textures/*.png|mp4` before Blender 3D shots load them.

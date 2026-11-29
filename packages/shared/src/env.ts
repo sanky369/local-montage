@@ -129,6 +129,19 @@ export function resolveFfmpegBin(): string | null {
   return null;
 }
 
+/**
+ * Python interpreter that has Manim installed: MANIM_PYTHON, else the repo's own
+ * .tools/manim-venv (created by `npm run doctor -- --fix`). Null if neither exists.
+ */
+export function resolveManimPython(): string | null {
+  const envBin = process.env.MANIM_PYTHON?.trim();
+  if (envBin && fs.existsSync(envBin)) return envBin;
+  const venv = path.join(REPO_ROOT, '.tools', 'manim-venv');
+  const candidate =
+    process.platform === 'win32' ? path.join(venv, 'Scripts', 'python.exe') : path.join(venv, 'bin', 'python');
+  return fs.existsSync(candidate) ? candidate : null;
+}
+
 export function resolveFfprobeBin(): string | null {
   const envBin = process.env.FFPROBE_BIN?.trim();
   if (envBin && fs.existsSync(envBin)) return envBin;

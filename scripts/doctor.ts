@@ -3,8 +3,8 @@
  *
  *   npm run doctor            report what is installed
  *   npm run doctor -- --fix   also install the missing pieces that can be installed automatically
- *                             (KaTeX, the Camera Shakify Blender extension, the Parakeet speech model),
- *                             then check again
+ *                             (KaTeX, Parakeet, Manim, and the Blender extras: Camera Shakify,
+ *                             Molecular Nodes, MPFB + its asset pack, BlenderGIS), then check again
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import {
   resolveBlenderBin,
   resolveFfmpegBin,
   resolveFfprobeBin,
+  resolveManimPython,
 } from '../packages/shared/src/env.js';
 
 interface Fix {
@@ -32,15 +33,32 @@ interface CheckResult {
   required: boolean;
   ok: boolean;
   detail: string;
-  /** How to install it when missing; used by --fix */
-  fix?: Fix;
+  /** How to install it when missing (one command, or several run in order); used by --fix */
+  fix?: Fix | Fix[];
 }
+
+const steps = (f: Fix | Fix[]): Fix[] => (Array.isArray(f) ? f : [f]);
 
 const env = buildAugmentedEnv();
 const isWin = process.platform === 'win32';
 const npxCmd = isWin ? 'npx.cmd' : 'npx';
 const npmCmd = isWin ? 'npm.cmd' : 'npm';
 const SHAKIFY = 'bl_ext.blender_org.camera_shakify';
+const WORKER_SETUP = path.join(REPO_ROOT, 'packages', 'blender-worker', 'setup');
+const MANIM_VENV = path.join(REPO_ROOT, '.tools', 'manim-venv');
+
+/** A Python 3.10-3.13 to build the Manim environment from (Manim's supported range). */
+function findBasePython(): { cmd: string; pre: string[] } | null {
+  const candidates: { cmd: string; pre: string[] }[] = isWin
+    ? [{ cmd: 'py', pre: ['-3.12'] }, { cmd: 'py', pre: ['-3.13'] }, { cmd: 'py', pre: ['-3.11'] }, { cmd: 'py', pre: ['-3.10'] }, { cmd: 'python', pre: [] }]
+    : [{ cmd: 'python3.12', pre: [] }, { cmd: 'python3.11', pre: [] }, { cmd: 'python3', pre: [] }];
+  for (const c of candidates) {
+    const r = runCmd(c.cmd, [...c.pre, '-c', 'import sys; print("%d.%d" % sys.version_info[:2])']);
+    const [maj, min] = r.stdout.split('.').map(Number);
+    if (r.ok && maj === 3 && min >= 10 && min <= 13) return c;
+  }
+  return null;
+}
 
 function runCmd(cmd: string, args: string[], useShell = false, timeout = 30000): { ok: boolean; stdout: string; stderr: string } {
   try {
@@ -62,11 +80,15 @@ function runCmd(cmd: string, args: string[], useShell = false, timeout = 30000):
   }
 }
 
-function fixHint(fix: Fix): string {
+function fixHint(fix: Fix | Fix[]): string {
   const q = (a: string) => (/\s/.test(a) ? `"${a}"` : a);
-  const cmd = q(fix.cmd.replace(/\.cmd$/, ''));
-  // PowerShell needs the call operator to run a quoted path
-  return `${cmd.startsWith('"') ? '& ' : ''}${cmd} ${fix.args.map(q).join(' ')}`;
+  return steps(fix)
+    .map((f) => {
+      const cmd = q(f.cmd.replace(/\.cmd$/, ''));
+      // PowerShell needs the call operator to run a quoted path
+      return `${cmd.startsWith('"') ? '& ' : ''}${cmd} ${f.args.map(q).join(' ')}`;
+    })
+    .join('; ');
 }
 
 function runChecks(): CheckResult[] {
@@ -119,8 +141,20 @@ for b in ['OPTIX', 'CUDA', 'METAL', 'HIP', 'ONEAPI']:
             break
     except Exception:
         pass
-shakify = any(m.__name__ == '${SHAKIFY}' for m in addon_utils.modules())
-print('DOCTOR_BLENDER:' + json.dumps({'version': v, 'python': py, 'engines': engines, 'gpu_backend': gpu_backend, 'gpu_devices': gpu_devices, 'shakify': shakify}))
+mods = {m.__name__ for m in addon_utils.modules()}
+shakify = '${SHAKIFY}' in mods
+molnodes = 'bl_ext.blender_org.molecularnodes' in mods
+blendergis = 'BlenderGIS' in mods
+mpfb = 'bl_ext.blender_org.mpfb' in mods
+mpfb_skins = 0
+if mpfb:
+    try:
+        addon_utils.enable('bl_ext.blender_org.mpfb', default_set=True)
+        from bl_ext.blender_org.mpfb.services.assetservice import AssetService
+        mpfb_skins = len(AssetService.list_mhmat_assets('skins'))
+    except Exception:
+        pass
+print('DOCTOR_BLENDER:' + json.dumps({'version': v, 'python': py, 'engines': engines, 'gpu_backend': gpu_backend, 'gpu_devices': gpu_devices, 'shakify': shakify, 'molnodes': molnodes, 'blendergis': blendergis, 'mpfb': mpfb, 'mpfb_skins': mpfb_skins}))
 `;
     const bRes = runCmd(blenderBin, ['--background', '--factory-startup', '--python-expr', probeScript], false, 120000);
     const line = bRes.stdout.split(/\r?\n/).find((l) => l.startsWith('DOCTOR_BLENDER:'));
@@ -143,6 +177,58 @@ print('DOCTOR_BLENDER:' + json.dumps({'version': v, 'python': py, 'engines': eng
           label: 'Camera Shakify Blender extension from extensions.blender.org (~80 KB)',
           cmd: blenderBin,
           args: ['--command', 'extension', 'install', '--sync', '--enable', 'camera_shakify'],
+          timeoutMs: 300_000,
+        },
+      });
+      results.push({
+        name: 'Molecular Nodes (optional)',
+        required: false,
+        ok: Boolean(info.molnodes),
+        detail: info.molnodes ? 'installed (helpers.molecules)' : 'not installed: no protein / DNA / molecule shots',
+        fix: {
+          label: 'Molecular Nodes Blender extension from extensions.blender.org (~100 MB with its libraries)',
+          cmd: blenderBin,
+          args: ['--command', 'extension', 'install', '--sync', '--enable', 'molecularnodes'],
+          timeoutMs: 900_000,
+        },
+      });
+      const mpfbFix: Fix[] = [];
+      if (!info.mpfb) {
+        mpfbFix.push({
+          label: 'MPFB (MakeHuman) Blender extension from extensions.blender.org',
+          cmd: blenderBin,
+          args: ['--command', 'extension', 'install', '--sync', '--enable', 'mpfb'],
+          timeoutMs: 600_000,
+        });
+      }
+      mpfbFix.push({
+        label: 'MakeHuman system asset pack, CC0 skins/hair/clothes (~280 MB download)',
+        cmd: blenderBin,
+        args: ['--background', '--factory-startup', '--python', path.join(WORKER_SETUP, 'install_mpfb_assets.py')],
+        timeoutMs: 1_800_000,
+      });
+      results.push({
+        name: 'MPFB humans (optional)',
+        required: false,
+        ok: Boolean(info.mpfb) && info.mpfb_skins > 0,
+        detail: !info.mpfb
+          ? 'not installed: no realistic people (helpers.people)'
+          : info.mpfb_skins > 0
+            ? `installed with ${info.mpfb_skins} skins (helpers.people)`
+            : 'installed, but the asset pack (skins, hair, clothes) is missing',
+        fix: mpfbFix,
+      });
+      results.push({
+        name: 'BlenderGIS (optional)',
+        required: false,
+        ok: Boolean(info.blendergis),
+        detail: info.blendergis
+          ? 'installed (GeoTIFF / shapefile / OSM file import)'
+          : 'not installed: helpers.terrain still works; only GIS file import is missing',
+        fix: {
+          label: 'BlenderGIS add-on from github.com/domlysz/BlenderGIS',
+          cmd: blenderBin,
+          args: ['--background', '--factory-startup', '--python', path.join(WORKER_SETUP, 'install_blendergis.py')],
           timeoutMs: 300_000,
         },
       });
@@ -240,6 +326,39 @@ print('DOCTOR_BLENDER:' + json.dumps({'version': v, 'python': py, 'engines': eng
     fix: { label: 'npm dependencies, including KaTeX', cmd: npmCmd, args: ['install'], shell: isWin, timeoutMs: 600_000 },
   });
 
+  // 8. Manim (math animation clips) in its own Python environment, plus LaTeX for MathTex
+  const manimPy = resolveManimPython();
+  const manimVer = manimPy ? runCmd(manimPy, ['-m', 'manim', '--version'], false, 120000) : null;
+  let manimFix: Fix[] | undefined;
+  const base = manimVer?.ok ? null : findBasePython();
+  if (!manimVer?.ok && base) {
+    const venvPy = isWin ? path.join(MANIM_VENV, 'Scripts', 'python.exe') : path.join(MANIM_VENV, 'bin', 'python');
+    manimFix = [
+      { label: 'Python environment for Manim (.tools/manim-venv)', cmd: base.cmd, args: [...base.pre, '-m', 'venv', MANIM_VENV] },
+      { label: 'Manim Community Edition (pip)', cmd: venvPy, args: ['-m', 'pip', 'install', '--upgrade', 'pip', 'manim'], timeoutMs: 1_800_000 },
+    ];
+  }
+  results.push({
+    name: 'Manim (optional)',
+    required: false,
+    ok: Boolean(manimVer?.ok),
+    detail: manimVer?.ok
+      ? `${manimVer.stdout.split(/\r?\n/)[0]} (${manimPy})`
+      : base
+        ? 'not installed: "manim" clips in timeline.json will fail'
+        : 'not installed, and no Python 3.10-3.13 found to install it with',
+    fix: manimFix,
+  });
+  const latex = runCmd(isWin ? 'where' : 'which', ['latex']);
+  results.push({
+    name: 'LaTeX for Manim (optional)',
+    required: false,
+    ok: latex.ok,
+    detail: latex.ok
+      ? 'found (Manim MathTex / Tex available)'
+      : `not found: use Manim Text/MarkupText, or KaTeX overlays for equations. To add it: ${isWin ? 'winget install MiKTeX.MiKTeX' : 'install TeX Live'}`,
+  });
+
   const hasEleven = Boolean(process.env.ELEVENLABS_API_KEY?.trim());
   const hasFal = Boolean(process.env.FAL_KEY?.trim());
   results.push({
@@ -273,18 +392,20 @@ const missingFixable = results.filter((r) => !r.ok && r.fix);
 if (process.argv.includes('--fix') && missingFixable.length) {
   console.log(`\nInstalling ${missingFixable.length} missing item(s)...`);
   for (const r of missingFixable) {
-    const fix = r.fix!;
-    console.log(`\n> ${fix.label}\n  ${fixHint(fix)}`);
-    try {
-      execFileSync(fix.cmd, fix.args, {
-        cwd: REPO_ROOT,
-        env,
-        shell: fix.shell ?? false,
-        timeout: fix.timeoutMs ?? 300_000,
-        stdio: 'inherit',
-      });
-    } catch (err: any) {
-      console.log(`  failed: ${err?.message || err}`);
+    for (const fix of steps(r.fix!)) {
+      console.log(`\n> ${fix.label}\n  ${fixHint(fix)}`);
+      try {
+        execFileSync(fix.cmd, fix.args, {
+          cwd: REPO_ROOT,
+          env,
+          shell: fix.shell ?? false,
+          timeout: fix.timeoutMs ?? 300_000,
+          stdio: 'inherit',
+        });
+      } catch (err: any) {
+        console.log(`  failed: ${err?.message || err}`);
+        break; // later steps depend on this one
+      }
     }
   }
   console.log('\nChecking again...');
