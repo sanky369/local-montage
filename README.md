@@ -1,6 +1,6 @@
 # local-montage
 
-A 100% local, agent-native 3D & motion video studio. Zero video diffusion models — every frame is programmed as real code in **Blender 5.3** (`EEVEE` raytracing / `CYCLES` OptiX/Metal, `AgX`, `Fog Glow`) and **HyperFrames** (HTML/CSS/GSAP), compiled onto a multi-track **FFmpeg** timeline with AST-aware SHA-256 shot caching, Git-backed cut versioning, and a dark-mode **Browser Review Studio** with frame-pinned region notes.
+A 100% local, agent-native 3D & motion video studio. Zero video diffusion models — every frame is programmed as real code in **Blender 5.3** (`EEVEE` raytracing / `CYCLES` OptiX/Metal, `AgX`, `Fog Glow`, real-world toolbox helpers), **HyperFrames** (HTML/CSS/GSAP + KaTeX), and **Manim** (3Blue1Brown-style math animation), compiled onto a multi-track **FFmpeg** timeline with AST-aware SHA-256 shot caching, a shared download cache (`.cache/downloads/`), Git-backed cut versioning, and a dark-mode **Browser Review Studio** with frame-pinned region notes.
 
 ## Architecture
 
