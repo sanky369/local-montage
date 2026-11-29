@@ -142,52 +142,67 @@ def apply_mixamo(
     before = set(bpy.data.objects)
     bpy.ops.import_scene.fbx(filepath=fbx_path, automatic_bone_orientation=False, ignore_leaf_bones=True)
     imported = [o for o in bpy.data.objects if o not in before]
-    src = next((o for o in imported if o.type == "ARMATURE"), None)
-    if src is None:
-        raise ValueError(f"{fbx_path} contains no armature")
-    if not (src.animation_data and src.animation_data.action):
-        raise ValueError(f"{fbx_path} contains no animation")
-    f0, f1 = (int(round(v)) for v in src.animation_data.action.frame_range)
+    added: list = []
+    src_action = None
+    baked = False
+    try:
+        src = next((o for o in imported if o.type == "ARMATURE"), None)
+        if src is None:
+            raise ValueError(f"{fbx_path} contains no armature")
+        if not (src.animation_data and src.animation_data.action):
+            raise ValueError(f"{fbx_path} contains no animation")
+        src_action = src.animation_data.action
+        f0, f1 = (int(round(v)) for v in src_action.frame_range)
 
-    # Line the source up with the person so world-space copying lands in the right place
-    src.location = armature.location
-    src.rotation_euler = armature.rotation_euler
+        # Line the source up with the person so world-space copying lands in the right place
+        src.location = armature.location
+        src.rotation_euler = armature.rotation_euler
 
-    names = {b.name for b in src.pose.bones}
-    added = []
-    for pb in armature.pose.bones:
-        if pb.name not in names:
-            continue
-        c = pb.constraints.new("COPY_ROTATION")
-        c.target, c.subtarget = src, pb.name
-        added.append((pb, c))
-        if pb.name.endswith("Hips") and not in_place:
-            loc = pb.constraints.new("COPY_LOCATION")
-            loc.target, loc.subtarget = src, pb.name
-            added.append((pb, loc))
-    if not added:
-        raise ValueError("no matching bones: create the person with rig='mixamo'")
+        names = {b.name for b in src.pose.bones}
+        for pb in armature.pose.bones:
+            if pb.name not in names:
+                continue
+            c = pb.constraints.new("COPY_ROTATION")
+            c.target, c.subtarget = src, pb.name
+            added.append((pb, c))
+            if pb.name.endswith("Hips") and not in_place:
+                loc = pb.constraints.new("COPY_LOCATION")
+                loc.target, loc.subtarget = src, pb.name
+                added.append((pb, loc))
+        if not added:
+            raise ValueError("no matching bones: create the person with rig='mixamo'")
 
-    # Bake the constrained motion into keyframes on the person
-    view_layer = bpy.context.view_layer
-    for o in view_layer.objects:
-        o.select_set(False)
-    view_layer.objects.active = armature
-    armature.select_set(True)
-    bpy.ops.object.mode_set(mode="POSE")
-    bpy.ops.pose.select_all(action="SELECT")
-    bpy.ops.nla.bake(frame_start=f0, frame_end=f1, only_selected=True, visual_keying=True,
-                     clear_constraints=True, use_current_action=False, bake_types={"POSE"})
-    bpy.ops.object.mode_set(mode="OBJECT")
-    action = armature.animation_data.action
-    action.name = f"{armature.name}_{os.path.splitext(os.path.basename(fbx_path))[0]}"
-
-    # Shift to start_frame
-    _shift_action(armature, start_frame - f0)
-
-    for o in imported:
-        bpy.data.objects.remove(o, do_unlink=True)
-    return action
+        # Bake the constrained motion into keyframes on the person
+        view_layer = bpy.context.view_layer
+        for o in view_layer.objects:
+            o.select_set(False)
+        view_layer.objects.active = armature
+        armature.select_set(True)
+        bpy.ops.object.mode_set(mode="POSE")
+        bpy.ops.pose.select_all(action="SELECT")
+        bpy.ops.nla.bake(frame_start=f0, frame_end=f1, only_selected=True, visual_keying=True,
+                         clear_constraints=True, use_current_action=False, bake_types={"POSE"})
+        bpy.ops.object.mode_set(mode="OBJECT")
+        baked = True
+        action = armature.animation_data.action
+        action.name = f"{armature.name}_{os.path.splitext(os.path.basename(fbx_path))[0]}"
+        _shift_action(armature, start_frame - f0)
+        return action
+    finally:
+        # Always leave the scene clean: no stray FBX skeleton, no half-applied constraints
+        if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        if not baked:
+            for pb, c in added:
+                if c.name in pb.constraints:
+                    pb.constraints.remove(c)
+        for o in imported:
+            data = o.data
+            bpy.data.objects.remove(o, do_unlink=True)
+            if isinstance(data, bpy.types.Armature) and data.users == 0:
+                bpy.data.armatures.remove(data)
+        if src_action is not None and src_action.users == 0:
+            bpy.data.actions.remove(src_action)
 
 
 def _shift_action(obj: bpy.types.Object, offset: int) -> None:

@@ -24,7 +24,7 @@ export interface ShotCacheKeyInput {
   explicitDeps?: string[];
   textureDeps?: string[];
   blenderClient?: BlenderClient;
-  /** Hash only the source file and explicit deps (no Blender import tracing): used for Manim scenes */
+  /** Trace imports with the local scanner only (no Blender worker, no helper files): used for Manim scenes */
   plainSource?: boolean;
 }
 
@@ -185,7 +185,13 @@ export async function computeShotCacheKey(
   hasher.update(JSON.stringify(meta) + '\n');
 
   const deps: string[] = [absSource];
-  if (!input.plainSource && absSource.endsWith('.py') && fs.existsSync(absSource)) {
+  if (input.plainSource && absSource.endsWith('.py') && fs.existsSync(absSource)) {
+    // Manim scene: track the project's own assets/*.py imports and literal file references,
+    // but not the Blender worker helpers (a Manim scene never imports them)
+    const pyDeps = collectPythonAssetDependencies(absSource, input.projectDir);
+    deps.push(...pyDeps);
+    for (const f of [absSource, ...pyDeps]) deps.push(...collectLiteralTextureRefs(f, input.projectDir));
+  } else if (absSource.endsWith('.py') && fs.existsSync(absSource)) {
     const pyDeps = await resolvePythonDepsWithAst(absSource, input.projectDir, input.blenderClient);
     deps.push(...pyDeps);
     deps.push(...collectLiteralTextureRefs(absSource, input.projectDir));

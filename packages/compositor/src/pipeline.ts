@@ -298,6 +298,7 @@ async function renderOrFetchShot(opts: {
         transparent,
         mode,
         scene: clip.scene,
+        projectDir,
       });
     } else if (clip.type === 'hyperframes') {
       const hfQuality = mode === 'final' ? 'delivery' : 'draft';

@@ -20,6 +20,7 @@ import os
 import addon_utils
 import bpy
 import numpy as np
+from mathutils import Matrix, Vector
 
 MODULE = "bl_ext.blender_org.molecularnodes"
 
@@ -42,15 +43,25 @@ def _cache(project_dir: str | None) -> str:
 
 
 def _place(mol, size: float | None, location) -> None:
-    """Centre the molecule on `location` and scale it so its largest extent is `size` units."""
+    """Centre the molecule on `location` and scale it so its largest extent is `size` units.
+
+    The atoms are shifted so the object's origin is the molecule's centre: rotating or scaling
+    `.object` then spins it in place instead of swinging it around the file's coordinate origin."""
     ob = mol.object
-    pts = np.array([v.co[:] for v in ob.data.vertices]) if len(ob.data.vertices) else np.zeros((1, 3))
+    n = len(ob.data.vertices)
+    pts = np.empty(n * 3, dtype=np.float64)
+    if n:
+        ob.data.vertices.foreach_get("co", pts)
+    pts = pts.reshape(-1, 3) if n else np.zeros((1, 3))
     lo, hi = pts.min(axis=0), pts.max(axis=0)
     centre = (lo + hi) / 2.0
     extent = float(max(hi - lo)) or 1.0
+    if n:
+        ob.data.transform(Matrix.Translation(Vector((-centre).tolist())))
+        ob.data.update()
     s = (size / extent) if size else 1.0
     ob.scale = (s, s, s)
-    ob.location = tuple(np.array(location, dtype=float) - centre * s)
+    ob.location = tuple(float(v) for v in location)
 
 
 def load(

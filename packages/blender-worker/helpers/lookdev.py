@@ -353,8 +353,11 @@ def add_cinematic_finish(
     shutter: fraction of a frame the shutter is open (0.5 = 180-degree film look).
     streaks: strength of star/anamorphic glints on bright highlights (0 = off, ~0.15 subtle).
     lens_distortion: negative = barrel (wide lens), positive = pincushion; keep within +-0.05.
-    dispersion: chromatic aberration at the frame edges; keep under ~0.02.
-    vignette: 0..1 darkening of the corners.
+    dispersion: chromatic aberration at the frame edges; keep under ~0.02. Use 0 (and a smaller
+        lens_distortion) for precision visuals such as molecules, diagrams and architecture, where
+        colour fringing at the edges reads as blur.
+    vignette: 0..1 darkening of the corners; resolution-independent.
+    Safe to call again (it replaces the previous finish) and works with bloom=False.
     Blender 5.x only (compositor node groups); on 4.x it sets motion blur and returns.
     """
     sc = scene or bpy.context.scene
@@ -363,18 +366,35 @@ def add_cinematic_finish(
     if motion_blur and hasattr(sc, "eevee") and hasattr(sc.eevee, "motion_blur_steps"):
         sc.eevee.motion_blur_steps = max(sc.eevee.motion_blur_steps, 2)
 
-    nt = getattr(sc, "compositing_node_group", None)
-    if bpy.app.version < (5, 0, 0) or nt is None:
+    if bpy.app.version < (5, 0, 0) or not hasattr(sc, "compositing_node_group"):
         return {"motion_blur": motion_blur, "compositor": False}
 
-    out = next((n for n in nt.nodes if n.bl_idname == "NodeGroupOutput"), None)
-    if out is None or not out.inputs["Image"].is_linked:
-        return {"motion_blur": motion_blur, "compositor": False}
-    # Re-running replaces the previous finish nodes
+    nt = sc.compositing_node_group
+    if nt is None:  # setup_cinematic_render(bloom=False): build a plain render -> output graph
+        nt = bpy.data.node_groups.get("MontageComp")
+        if nt is None or nt.bl_idname != "CompositorNodeTree":
+            nt = bpy.data.node_groups.new("MontageComp", "CompositorNodeTree")
+        else:
+            nt.nodes.clear()
+        if not any(s.name == "Image" and s.in_out == "OUTPUT" for s in nt.interface.items_tree):
+            nt.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        sc.compositing_node_group = nt
+    out = next((n for n in nt.nodes if n.bl_idname == "NodeGroupOutput"), None) or nt.nodes.new("NodeGroupOutput")
+    if not out.inputs["Image"].is_linked:
+        rl = next((n for n in nt.nodes if n.bl_idname == "CompositorNodeRLayers"), None) or nt.nodes.new("CompositorNodeRLayers")
+        nt.links.new(rl.outputs["Image"], out.inputs["Image"])
+
+    # Find what feeds the output before any earlier finish, so calling this again replaces it
+    src = out.inputs["Image"].links[0].from_socket
+    while src.node.name.startswith("Finish_"):
+        upstream = next(
+            (s for s in src.node.inputs if s.is_linked and s.name in ("Image", "A") and s.type == "RGBA"), None
+        )
+        if upstream is None:
+            break
+        src = upstream.links[0].from_socket
     for n in [n for n in nt.nodes if n.name.startswith("Finish_")]:
         nt.nodes.remove(n)
-    out = next(n for n in nt.nodes if n.bl_idname == "NodeGroupOutput")
-    src = out.inputs["Image"].links[0].from_socket
 
     def node(kind, name):
         n = nt.nodes.new(kind)
@@ -400,11 +420,24 @@ def add_cinematic_finish(
         src = ld.outputs["Image"]
 
     if vignette > 0:
-        mask = node("CompositorNodeEllipseMask", "Finish_VignetteMask")
-        mask.inputs["Size"].default_value = (0.82, 0.82)
-        soft = node("CompositorNodeBlur", "Finish_VignetteSoft")
-        soft.inputs["Size"].default_value = (220.0, 220.0)
-        nt.links.new(mask.outputs["Mask"], soft.inputs["Image"])
+        # Radial falloff from normalized (0..1) frame coordinates, so the look is identical at
+        # draft, 1080p and 4K: full brightness inside ~40% of the half-diagonal, smooth to the corners.
+        coords = node("CompositorNodeImageCoordinates", "Finish_VignetteCoords")
+        nt.links.new(src, coords.inputs["Image"])
+        centred = node("ShaderNodeVectorMath", "Finish_VignetteCentre")
+        centred.operation = "SUBTRACT"
+        centred.inputs[1].default_value = (0.5, 0.5, 0.0)
+        nt.links.new(coords.outputs["Normalized"], centred.inputs[0])
+        dist = node("ShaderNodeVectorMath", "Finish_VignetteDist")
+        dist.operation = "LENGTH"
+        nt.links.new(centred.outputs["Vector"], dist.inputs[0])
+        falloff = node("ShaderNodeMapRange", "Finish_VignetteFalloff")
+        falloff.interpolation_type = "SMOOTHSTEP"
+        falloff.inputs["From Min"].default_value = 0.28
+        falloff.inputs["From Max"].default_value = 0.72
+        falloff.inputs["To Min"].default_value = 1.0
+        falloff.inputs["To Max"].default_value = 0.0
+        nt.links.new(dist.outputs["Value"], falloff.inputs["Value"])
         mix = node("ShaderNodeMix", "Finish_Vignette")
         mix.data_type = "RGBA"
         mix.blend_type = "MULTIPLY"
@@ -414,7 +447,7 @@ def add_cinematic_finish(
         b = next(s for s in mix.inputs if s.name == "B" and s.type == "RGBA")
         fac.default_value = float(vignette)
         nt.links.new(src, a)
-        nt.links.new(soft.outputs["Image"], b)
+        nt.links.new(falloff.outputs["Result"], b)
         src = next(s for s in mix.outputs if s.type == "RGBA")
 
     nt.links.new(src, out.inputs["Image"])

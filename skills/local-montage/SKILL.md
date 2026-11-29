@@ -16,10 +16,15 @@ You are directing films inside `local-montage`, a deterministic, code-driven 3D 
 
 ## 2. Art Direction Guardrails
 
+- **Commit to one visual register per film, and one palette.** The toolbox (section 3b) mixes very different looks: photoreal Poly Haven and MPFB, satellite terrain, stylized emissive EEVEE, flat Manim vectors. Mixed freely, a film reads like a collage. Pick one register in the plan and bend every tool toward it:
+  - **Dark stylized studio:** black world, emissive accents. Use `terrain.add_terrain(..., imagery=False)`, `polyhaven.use_hdri(..., visible_to_camera=False)`, molecules in the palette colours, people only as silhouettes or `toon01`.
+  - **Daylight documentary:** visible Poly Haven HDRIs, satellite imagery, realistic people and props.
+
+  Then write the palette's hex colours once (e.g. in `PLAN.md` or `assets/palette.py`) and reuse them in Blender materials, `molecules.load(color=...)`, Manim `color=` and KaTeX/HyperFrames CSS.
 - **NEVER model realistic human hands, faces, or bodies in `bpy`.** Coding agents excel at stylized worlds and fail at realistic human anatomy. For stylized films use geometric/toy characters (conical cloaks, spheres, capsules, glossy boots), silhouettes, or animated floating objects/tools (e.g., a floating pencil). When the story genuinely needs a real-looking person (a scientist at a bench, a crowd, an anatomy explainer), generate one with `helpers.people` (section 3b) instead of modeling it.
 - **Default to `EEVEE_NEXT` for stylized lighting:** Call `lookdev.setup_cinematic_render(scene, engine="EEVEE_NEXT", quality="draft"|"final")` so scenes automatically get `AgX` color management, `AgX - Medium High Contrast`, `Fog Glow` compositor bloom, and EEVEE raytracing + volumetric shadows (5–10x faster locally than Cycles).
 - **Use Cycles for hero shots that need real light transport:** glass and liquids (refraction), caustics, soft contact shadows, realistic Poly Haven / MPFB materials in close-up. Set `"engine": "CYCLES"` and `"samples": 128-256` on that clip in `timeline.json` (the cut overrides the script). The worker picks OptiX on NVIDIA RTX GPUs and denoises with OptiX (OpenImageDenoise elsewhere), so 128 samples is usually clean. Keep everything else on EEVEE; mixed-engine timelines are fine.
-- **Finish every 3D shot like a camera would:** after `setup_cinematic_render`, call `lookdev.add_cinematic_finish(scene)` for motion blur (180° shutter), a subtle barrel lens distortion with chromatic fringing, and a soft vignette. Add `streaks=0.1-0.25` for star glints on bright highlights (stars, sparks, lights). It is nearly free on both engines; skip it only for flat diagrams and UI-like shots.
+- **Finish every 3D shot like a camera would:** after `setup_cinematic_render`, call `lookdev.add_cinematic_finish(scene)` for motion blur (180° shutter), a subtle barrel lens distortion with chromatic fringing, and a soft vignette. Add `streaks=0.1-0.25` for star glints on bright highlights (stars, sparks, lights). It is nearly free on both engines, and calling it again replaces the earlier settings. Skip it for flat diagrams and UI-like shots. For precision visuals (molecules, diagrams, architecture, maps) pass `dispersion=0.0, lens_distortion=-0.004`, because colour fringing at the frame edges reads as blur there.
 - **Hand-held feel:** `camera_fx.add_shake(cam, "INVESTIGATION", influence=0.3-0.6, scale=0.3-0.6)` for documentary/observational shots; leave hero orbits and graphic shots steady.
 - **Timeline overrides during `cut`:** `timeline.json` (`project.width`, `project.height`, `project.fps`, `clip.engine`, `clip.samples`) and `cut(mode)` (`animatic` | `draft` | `final`) take precedence over resolution/sample defaults set inside a shot script. Set `clip.samples` explicitly on `timeline.json` when a shot needs high sample counts.
 
@@ -62,7 +67,9 @@ Reach for these whenever the subject is something real. A real protein, mountain
 
 **`from helpers import terrain`** (real elevation + satellite imagery + OpenStreetMap)
 - `terrain.add_terrain(lat, lon, radius_km=10, size=20, exaggeration=1.5, resolution=512, imagery=True)`: a square of real landscape centred at the origin, `size` units across, lowest point on z=0. `imagery=False` gives a height-tinted look that suits stylized films. Store `obj["elevation_min_m"]`/`["elevation_max_m"]` in captions.
-- `terrain.add_buildings(lat, lon, radius_m=500, size=20, exaggeration=1.0)`: OSM building footprints extruded to mapped heights; same centre and size line up with `add_terrain`.
+- `terrain.add_buildings(lat, lon, radius_m=500, size=20, exaggeration=1.0, terrain=None)`: OSM buildings, including multipolygon blocks and landmarks, extruded to their mapped heights.
+  - On a landscape, pass `terrain=land`, the object from `add_terrain`. Buildings then use the terrain's position and scale (so `size` is ignored), sit on the slope and follow the terrain if moved. The town can be anywhere inside the terrain square; it doesn't have to be the centre.
+  - Without `terrain`, they stand on flat ground at z=0.
 - Use 1.3–2.5 exaggeration for gentle terrain and 1.0–1.5 for the Alps or Himalaya. Light with a low sun (30–45° elevation) for relief.
 - **Credits are required on screen or in the description:** imagery "Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)"; buildings "© OpenStreetMap contributors".
 - BlenderGIS is also installed for GIS files the user provides: `addon_utils.enable("BlenderGIS")`, then `bpy.ops.importgis.georaster(filepath=...)` (GeoTIFF DEM), `.shapefile(filepath=...)`, `.osm_file(filepath=...)`.
@@ -134,7 +141,8 @@ It is synchronous and passes `hyperframes check`. Prefer it for any equation tha
   The compositor renders the scene at the timeline's resolution and fps (half size in draft cuts). It holds the last frame if the animation is shorter than `durationSec` and trims it if longer, then caches it like any shot.
   - LaTeX is not installed by default, so use `Text` / `MarkupText` / `DecimalNumber`, not `MathTex` / `Tex`. Put formulas in a KaTeX overlay, or ask the user to install MiKTeX.
   - Match the film's palette with hex colors (`color="#46e6ff"`), and keep text above ~30 px font size.
-  - Check the scene before cutting: render a still with `npx tsx scripts/mcp-call.ts`, or run `.tools/manim-venv/Scripts/python -m manim render -s -ql <file>` and inspect the PNG.
+  - Check the scene before cutting (there is no Manim still tool in the MCP server). From the project folder, run `<repo>/.tools/manim-venv/Scripts/python -m manim render -s -ql shots/<file>.py [SceneName]` (`bin/python` on macOS/Linux). It writes the last frame as a PNG under `media/images/`; inspect it, then delete `media/`.
+  - A file with several `Scene` classes needs `"scene"` on the clip; the cut fails with the list of names otherwise. Scenes run from the project folder, so `from assets import palette` works, and edits to imported `assets/*.py` re-render the clip.
 
   ```json
   { "id": "m01_wave", "type": "manim", "sourcePath": "shots/m01_wave.py", "durationSec": 6.0 }

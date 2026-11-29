@@ -2,12 +2,14 @@
 
     from helpers import terrain
     land = terrain.add_terrain(46.56, 8.0, radius_km=12, size=20, exaggeration=1.6)   # Bernese Alps
-    city = terrain.add_buildings(48.8584, 2.2945, radius_m=600, size=20)              # Paris, Eiffel Tower
+    city = terrain.add_buildings(48.8584, 2.2945, radius_m=600, size=20)              # Paris on flat ground
+    town = terrain.add_buildings(46.62, 8.04, radius_m=700, terrain=land)              # Grindelwald, on the slope
     terrain.add_terrain(27.99, 86.93, radius_km=20, imagery=False)                       # Everest, height-tinted
 
 Coordinates are latitude, longitude in degrees (copy them from any map: right-click > "What's here").
 Everything is centred on that point at the world origin and scaled so the whole area spans `size`
-Blender units, so terrain and buildings made with the same centre, radius and size line up.
+Blender units. To put buildings on a landscape, pass the terrain object: add_buildings(...,
+terrain=land) reuses its position and scale and sets each building on the ground.
 
 Data sources (all fetched once, then cached under <project>/assets/terrain/ for offline re-renders):
 - Elevation: AWS Terrain Tiles (open data, global, ~30 m detail at best; no key).
@@ -181,6 +183,10 @@ def add_terrain(
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     obj["elevation_min_m"], obj["elevation_max_m"] = hmin, hmax
+    # Georeference, so add_buildings(terrain=obj) can use the same mapping and sit on the ground
+    obj["geo_lat"], obj["geo_lon"] = float(lat), float(lon)
+    obj["units_per_metre"] = float(scale)
+    obj["half_size"] = float(size) / 2.0
 
     mat = bpy.data.materials.new(f"{name}_mat")
     nt = mat.node_tree
@@ -236,6 +242,42 @@ def _imagery(lat, lon, lat0, lat1, lon0, lon1, radius_m, detail, project_dir) ->
 
 
 # ---- buildings -------------------------------------------------------------------------------------
+def _overpass(query: str, project_dir) -> list[dict]:
+    key = hashlib.sha1(query.encode()).hexdigest()[:12]
+    dest = os.path.join(_cache(project_dir), f"osm_{key}.json")
+    body = urllib.parse.urlencode({"data": query}).encode()
+    errors = []
+    for attempt in range(2):
+        for server in OVERPASS:
+            try:
+                path = _fetch(server, dest, data=body)
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f).get("elements", [])
+            except Exception as e:  # busy / rate-limited server: try the next one
+                errors.append(f"{server}: {e}")
+        time.sleep(5 * (attempt + 1))
+    raise RuntimeError("OpenStreetMap download failed on every server:\n  " + "\n  ".join(errors))
+
+
+def _height_m(tags: dict, default_height_m: float) -> float:
+    try:
+        return float(str(tags.get("height", "")).replace("m", " ").split()[0])
+    except (ValueError, IndexError):
+        try:
+            return float(tags.get("building:levels")) * 3.0
+        except (TypeError, ValueError):
+            return default_height_m
+
+
+def _outer_rings(element: dict) -> list[list[dict]]:
+    """Closed outer rings of a building way, or of a building multipolygon relation."""
+    if element.get("type") == "way":
+        rings = [element.get("geometry") or []]
+    else:
+        rings = [m.get("geometry") or [] for m in element.get("members", []) if m.get("role") == "outer"]
+    return [r for r in rings if len(r) >= 4 and r[0]["lat"] == r[-1]["lat"] and r[0]["lon"] == r[-1]["lon"]]
+
+
 def add_buildings(
     lat: float,
     lon: float,
@@ -243,71 +285,81 @@ def add_buildings(
     size: float = 20.0,
     exaggeration: float = 1.0,
     default_height_m: float = 10.0,
+    terrain: bpy.types.Object | None = None,
     name: str = "Buildings",
     project_dir: str | None = None,
 ) -> bpy.types.Object:
-    """OpenStreetMap building footprints within `radius_m` of (lat, lon), extruded to their mapped
-    height (or levels x 3 m, else default_height_m), as one mesh scaled like add_terrain(size=...)
-    over a `radius_m` area. Assign any material; the heights are stored per face in "height_m"."""
-    lat0, lat1, lon0, lon1 = _bbox(lat, lon, radius_m)
-    q = f'[out:json][timeout:120];(way["building"]({lat0},{lon0},{lat1},{lon1}););out geom;'
-    key = hashlib.sha1(q.encode()).hexdigest()[:12]
-    dest = os.path.join(_cache(project_dir), f"osm_{key}.json")
-    body = urllib.parse.urlencode({"data": q}).encode()
-    errors = []
-    for attempt in range(2):
-        for server in OVERPASS:
-            try:
-                path = _fetch(server, dest, data=body)
-                break
-            except Exception as e:  # busy / rate-limited server: try the next one
-                errors.append(f"{server}: {e}")
-        else:
-            time.sleep(5 * (attempt + 1))
-            continue
-        break
-    else:
-        raise RuntimeError("OpenStreetMap download failed on every server:\n  " + "\n  ".join(errors))
-    with open(path, encoding="utf-8") as f:
-        ways = json.load(f).get("elements", [])
+    """OpenStreetMap buildings within `radius_m` of (lat, lon), extruded to their mapped height (or
+    levels x 3 m, else default_height_m). Includes multipolygon buildings (courtyard blocks, large
+    landmarks). Heights are stored per face in the "height_m" attribute.
 
-    scale = size / (2.0 * radius_m)
-    kx = 111320.0 * math.cos(math.radians(lat)) * scale
+    Without `terrain`: centred on (lat, lon) on flat ground at z=0, spanning `size` units.
+    With `terrain=<object from add_terrain>`: uses that terrain's position and scale (so a 500 m city
+    patch lands in the right spot on a 20 km landscape, and `size` is ignored), sets each building
+    on the ground surface, and follows the terrain object if you move it."""
+    lat0, lat1, lon0, lon1 = _bbox(lat, lon, radius_m)
+    bb = f"({lat0},{lon0},{lat1},{lon1})"
+    elements = _overpass(f'[out:json][timeout:120];(way["building"]{bb};relation["building"]["type"="multipolygon"]{bb};);out geom;', project_dir)
+
+    if terrain is not None:
+        if "units_per_metre" not in terrain:
+            raise ValueError("terrain must be an object made by terrain.add_terrain()")
+        clat, clon = float(terrain["geo_lat"]), float(terrain["geo_lon"])
+        scale, half = float(terrain["units_per_metre"]), float(terrain["half_size"])
+        from mathutils import Vector
+        from mathutils.bvhtree import BVHTree
+
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        evaluated = terrain.evaluated_get(depsgraph)
+        tm = evaluated.to_mesh()
+        bvh = BVHTree.FromPolygons([v.co.copy() for v in tm.vertices], [tuple(p.vertices) for p in tm.polygons])
+        ceiling = max(v.co.z for v in tm.vertices) + 1000.0
+        evaluated.to_mesh_clear()
+
+        def ground(x: float, y: float) -> float | None:
+            hit = bvh.ray_cast(Vector((x, y, ceiling)), Vector((0.0, 0.0, -1.0)))
+            return hit[0].z if hit[0] is not None else None
+    else:
+        clat, clon, scale, half = lat, lon, size / (2.0 * radius_m), size / 2.0
+
+        def ground(x: float, y: float) -> float | None:
+            return 0.0
+
+    kx = 111320.0 * math.cos(math.radians(clat)) * scale
     ky = 110540.0 * scale
     bm = bmesh.new()
     hl = bm.faces.layers.float.new("height_m")
-    for w in ways:
-        geom = w.get("geometry") or []
-        if len(geom) < 4:
-            continue
-        tags = w.get("tags", {})
-        try:
-            h = float(str(tags.get("height", "")).split()[0])
-        except (ValueError, IndexError):
+    count = 0
+    for el in elements:
+        h = _height_m(el.get("tags", {}), default_height_m)
+        for ring in _outer_rings(el):
+            pts = [((p["lon"] - clon) * kx, (p["lat"] - clat) * ky) for p in ring[:-1]]
+            if max(abs(x) for x, _ in pts) > half or max(abs(y) for _, y in pts) > half:
+                continue
+            zs = [ground(x, y) for x, y in pts]
+            if any(z is None for z in zs):
+                continue
+            base, rise = min(zs), max(zs) - min(zs)  # sink into slopes rather than float above them
             try:
-                h = float(tags.get("building:levels")) * 3.0
-            except (TypeError, ValueError):
-                h = default_height_m
-        pts = [((p["lon"] - lon) * kx, (p["lat"] - lat) * ky) for p in geom[:-1]]
-        if max(abs(x) for x, _ in pts) > size / 2 or max(abs(y) for _, y in pts) > size / 2:
-            continue
-        try:
-            verts = [bm.verts.new((x, y, 0.0)) for x, y in pts]
-            face = bm.faces.new(verts)
-        except ValueError:
-            continue
-        if face.normal.z < 0:
-            face.normal_flip()
-        res = bmesh.ops.extrude_face_region(bm, geom=[face])
-        top = [e for e in res["geom"] if isinstance(e, bmesh.types.BMVert)]
-        bmesh.ops.translate(bm, verts=top, vec=(0, 0, h * scale * exaggeration))
-        for f in {f for v in top for f in v.link_faces}:
-            f[hl] = h
+                verts = [bm.verts.new((x, y, base)) for x, y in pts]
+                face = bm.faces.new(verts)
+            except ValueError:
+                continue
+            if face.normal.z < 0:
+                face.normal_flip()
+            res = bmesh.ops.extrude_face_region(bm, geom=[face])
+            top = [e for e in res["geom"] if isinstance(e, bmesh.types.BMVert)]
+            bmesh.ops.translate(bm, verts=top, vec=(0, 0, rise + h * scale * exaggeration))
+            for f in {f for v in top for f in v.link_faces}:
+                f[hl] = h
+            count += 1
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
-    obj["building_count"] = len(ways)
+    if terrain is not None:
+        obj.parent = terrain  # local coordinates match the terrain's, so it follows any move
+    obj["building_count"] = count
     return obj
