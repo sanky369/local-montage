@@ -11,8 +11,11 @@ Everything is centred on that point at the world origin and scaled so the whole 
 Blender units. To put buildings on a landscape, pass the terrain object: add_buildings(...,
 terrain=land) reuses its position and scale and sets each building on the ground.
 
-Data sources (all fetched once, then cached under <project>/assets/terrain/ for offline re-renders):
-- Elevation: AWS Terrain Tiles (open data, global, ~30 m detail at best; no key).
+Data sources (fetched once into the shared download cache, <repo>/.cache/downloads/terrain/, outside
+any project's Git; each project's assets/downloads.json lists what it used, with the credit lines,
+and downloads.credits() returns them for an end card):
+- Elevation: AWS Terrain Tiles (open data, global, ~30 m detail at best; no key). Credit:
+  "Terrain Tiles (Mapzen / AWS Open Data: SRTM, GMTED2010, ETOPO1 and other sources)".
 - Imagery: EOX "Sentinel-2 cloudless 2016" (CC BY 4.0). Credit it on screen or in the description:
   "Sentinel-2 cloudless - s2maps.eu by EOX IT Services GmbH (contains modified Copernicus
   Sentinel data 2016)".
@@ -30,13 +33,13 @@ import math
 import os
 import time
 import urllib.parse
-import urllib.request
 
 import bmesh
 import bpy
 import numpy as np
 
-UA = {"User-Agent": "local-montage-blender-helper/1.0"}
+from . import downloads
+
 ELEVATION = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 IMAGERY = "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"
 OVERPASS = (  # public Overpass servers, tried in order (they are often busy)
@@ -47,24 +50,11 @@ OVERPASS = (  # public Overpass servers, tried in order (they are often busy)
 TILE = 256
 
 
-# ---- caching / downloads -------------------------------------------------------------------------
-def _cache(project_dir: str | None, *parts: str) -> str:
-    base = project_dir or os.environ.get("MONTAGE_PROJECT_DIR") or os.getcwd()
-    d = os.path.join(os.path.abspath(base), "assets", "terrain", *parts)
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-def _fetch(url: str, dest: str, data: bytes | None = None) -> str:
-    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
-        return dest
-    req = urllib.request.Request(url, data=data, headers=UA)
-    with urllib.request.urlopen(req, timeout=180) as r:
-        body = r.read()
-    with open(dest + ".part", "wb") as f:
-        f.write(body)
-    os.replace(dest + ".part", dest)
-    return dest
+# ---- credits ----------------------------------------------------------------------------------
+CREDIT_ELEVATION = "Terrain Tiles (Mapzen / AWS Open Data: SRTM, GMTED2010, ETOPO1 and other sources)"
+CREDIT_IMAGERY = ("Sentinel-2 cloudless - s2maps.eu by EOX IT Services GmbH "
+                  "(contains modified Copernicus Sentinel data 2016)")
+CREDIT_OSM = "(c) OpenStreetMap contributors"
 
 
 def _pixels(path: str) -> np.ndarray:
@@ -94,18 +84,20 @@ def _bbox(lat: float, lon: float, radius_m: float):
     return lat - dlat, lat + dlat, lon - dlon, lon + dlon
 
 
-def _mosaic(url: str, kind: str, lat0, lat1, lon0, lon1, z: int, project_dir) -> tuple[np.ndarray, float, float]:
+def _mosaic(url: str, kind: str, lat0, lat1, lon0, lon1, z: int, project_dir, track: bool = False,
+            credit: str = "", license: str = "") -> tuple[np.ndarray, float, float]:
     """Stitch the tiles covering the bbox. Returns (pixels, global_px_x0, global_px_y0)."""
     x0, y0 = _global_px(lat1, lon0, z)
     x1, y1 = _global_px(lat0, lon1, z)
     tx0, ty0, tx1, ty1 = int(x0 // TILE), int(y0 // TILE), int(x1 // TILE), int(y1 // TILE)
-    folder = _cache(project_dir, "tiles", kind, str(z))
     rows = []
     for ty in range(ty0, ty1 + 1):
         row = []
         for tx in range(tx0, tx1 + 1):
             ext = os.path.splitext(url)[1]
-            p = _fetch(url.format(z=z, x=tx, y=ty), os.path.join(folder, f"{tx}_{ty}{ext}"))
+            p = downloads.fetch(url.format(z=z, x=tx, y=ty), f"terrain/tiles/{kind}/{z}/{tx}_{ty}{ext}",
+                                track=track, source=kind, license=license, credit=credit,
+                                timeout=180, project_dir=project_dir)
             row.append(_pixels(p))
         rows.append(np.concatenate(row, axis=1))
     return np.concatenate(rows, axis=0), tx0 * TILE, ty0 * TILE
@@ -140,7 +132,8 @@ def add_terrain(
     radius_m = radius_km * 1000.0
     lat0, lat1, lon0, lon1 = _bbox(lat, lon, radius_m)
     z = _zoom_for(radius_m, lat, 6, 14)
-    dem, gx0, gy0 = _mosaic(ELEVATION, "elevation", lat0, lat1, lon0, lon1, z, project_dir)
+    dem, gx0, gy0 = _mosaic(ELEVATION, "elevation", lat0, lat1, lon0, lon1, z, project_dir, track=True,
+                            credit=CREDIT_ELEVATION, license="open data (see registry.opendata.aws/terrain-tiles)")
     rgb = dem[..., :3] * 255.0
     height = rgb[..., 0] * 256.0 + rgb[..., 1] + rgb[..., 2] / 256.0 - 32768.0
 
@@ -220,9 +213,16 @@ def add_terrain(
 
 def _imagery(lat, lon, lat0, lat1, lon0, lon1, radius_m, detail, project_dir) -> str:
     key = hashlib.sha1(f"{lat:.5f},{lon:.5f},{radius_m:.0f},{detail}".encode()).hexdigest()[:12]
-    out = os.path.join(_cache(project_dir), f"imagery_{key}.png")
-    if os.path.isfile(out):
+    rel = f"terrain/imagery_{key}.png"
+    out = os.path.join(downloads.cache_dir("terrain"), f"imagery_{key}.png")
+
+    def note() -> str:
+        downloads.record(rel, IMAGERY, source="EOX Sentinel-2 cloudless 2016", license="CC BY 4.0",
+                         credit=CREDIT_IMAGERY, project_dir=project_dir)
         return out
+
+    if os.path.isfile(out):
+        return note()
     z = _zoom_for(radius_m, lat, detail, 13)
     pix, gx0, gy0 = _mosaic(IMAGERY, "imagery", lat0, lat1, lon0, lon1, z, project_dir)
     # Crop the mosaic to the bbox and resample it onto a regular lat/lon grid (matches the mesh UVs)
@@ -238,19 +238,20 @@ def _imagery(lat, lon, lat0, lat1, lon0, lon1, radius_m, detail, project_dir) ->
     img.file_format = "PNG"
     img.save()
     bpy.data.images.remove(img)
-    return out
+    return note()
 
 
 # ---- buildings -------------------------------------------------------------------------------------
 def _overpass(query: str, project_dir) -> list[dict]:
     key = hashlib.sha1(query.encode()).hexdigest()[:12]
-    dest = os.path.join(_cache(project_dir), f"osm_{key}.json")
     body = urllib.parse.urlencode({"data": query}).encode()
     errors = []
     for attempt in range(2):
         for server in OVERPASS:
             try:
-                path = _fetch(server, dest, data=body)
+                path = downloads.fetch(server, f"terrain/osm_{key}.json", data=body, timeout=180,
+                                       source="OpenStreetMap (Overpass API)", license="ODbL",
+                                       credit=CREDIT_OSM, project_dir=project_dir)
                 with open(path, encoding="utf-8") as f:
                     return json.load(f).get("elements", [])
             except Exception as e:  # busy / rate-limited server: try the next one

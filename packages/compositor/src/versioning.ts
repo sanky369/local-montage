@@ -53,6 +53,10 @@ export function ensureProjectGitRepo(projectDir: string): void {
     '**/.tmp_transcribe/',
     '*.blend1',
     '__pycache__/',
+    // Old in-project download caches; helpers now use the shared <repo>/.cache/downloads
+    'assets/polyhaven/',
+    'assets/terrain/',
+    'assets/molecules/',
     '*.pyc',
   ];
 

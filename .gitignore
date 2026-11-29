@@ -9,3 +9,4 @@ __pycache__/
 projects/*
 !projects/.gitkeep
 .montage-mcp-images/
+.cache/

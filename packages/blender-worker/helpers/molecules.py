@@ -10,7 +10,8 @@
 `selection` limits a style to part of the structure using an MDAnalysis selection string, e.g.
 "protein", "nucleic", "resname HEM" (the haem groups), "chainID A".
 
-Files download once into <project>/assets/molecules/ so later renders work offline.
+Structures download once into the shared download cache (<repo>/.cache/downloads/molecules/,
+outside any project's Git); the project's assets/downloads.json records each one with its credit line.
 Needs the Molecular Nodes extension (npm run doctor -- --fix installs it).
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ import addon_utils
 import bpy
 import numpy as np
 from mathutils import Matrix, Vector
+
+from . import downloads
 
 MODULE = "bl_ext.blender_org.molecularnodes"
 
@@ -35,11 +38,8 @@ def _mn():
     return importlib.import_module(MODULE)
 
 
-def _cache(project_dir: str | None) -> str:
-    base = project_dir or os.environ.get("MONTAGE_PROJECT_DIR") or os.getcwd()
-    d = os.path.join(os.path.abspath(base), "assets", "molecules")
-    os.makedirs(d, exist_ok=True)
-    return d
+def _cache() -> str:
+    return downloads.cache_dir("molecules")
 
 
 def _place(mol, size: float | None, location) -> None:
@@ -77,7 +77,12 @@ def load(
     """Download (once) and add a structure. Returns the Molecular Nodes Molecule; its Blender
     object is `.object`. Add more looks with `.add_style(style, selection=..., color=...)`."""
     mn = _mn()
-    mol = mn.Molecule.fetch(code, cache=_cache(project_dir), database=database)
+    mol = mn.Molecule.fetch(code, cache=_cache(), database=database)
+    for name in os.listdir(_cache()):
+        if os.path.splitext(name)[0].lower() == code.lower():
+            downloads.record(f"molecules/{name}", f"{database}:{code}", source="Protein Data Bank", license="CC0",
+                             credit=f"Molecular structure: RCSB Protein Data Bank (PDB ID {code.upper()})",
+                             project_dir=project_dir)
     mol.add_style(style, selection=selection, color=color)
     _place(mol, size, location)
     return mol

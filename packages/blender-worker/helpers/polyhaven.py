@@ -9,8 +9,9 @@
 Browse IDs at https://polyhaven.com (the ID is the last part of an asset's URL), or call
 polyhaven.search("brick", kind="textures").
 
-Files are downloaded once into <project>/assets/polyhaven/ and reused afterwards, so later renders
-(and deliveries from the project's own git history) do not need the network.
+Files download once into the shared download cache (<repo>/.cache/downloads/polyhaven/, outside
+any project's Git) and are reused by every project; the project's assets/downloads.json records
+what it used. See helpers/downloads.py.
 """
 from __future__ import annotations
 
@@ -21,19 +22,10 @@ import urllib.request
 
 import bpy
 
+from . import downloads
+
 API = "https://api.polyhaven.com"
 _UA = {"User-Agent": "local-montage-blender-helper/1.0"}
-
-
-def _project_dir(project_dir: str | None) -> str:
-    # The worker chdirs into the project before running a shot; MONTAGE_PROJECT_DIR is set in its namespace
-    return os.path.abspath(project_dir or os.environ.get("MONTAGE_PROJECT_DIR") or os.getcwd())
-
-
-def _cache_dir(project_dir: str | None) -> str:
-    d = os.path.join(_project_dir(project_dir), "assets", "polyhaven")
-    os.makedirs(d, exist_ok=True)
-    return d
 
 
 def _get_json(url: str):
@@ -41,32 +33,21 @@ def _get_json(url: str):
         return json.loads(r.read().decode("utf-8"))
 
 
-def _download(url: str, dest: str) -> str:
-    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
-        return dest
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    tmp = dest + ".part"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=_UA), timeout=300) as r, open(tmp, "wb") as f:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
-    os.replace(tmp, dest)
-    return dest
+def _download(url: str, rel: str, project_dir: str | None) -> str:
+    """Fetch into the shared cache under polyhaven/ and record it in the project's manifest."""
+    return downloads.fetch(url, f"polyhaven/{rel}", source="Poly Haven", license="CC0", project_dir=project_dir)
 
 
 def _files(asset_id: str, project_dir: str | None) -> dict:
-    """The asset's file listing, cached next to the downloads so re-renders work offline."""
-    path = os.path.join(_cache_dir(project_dir), asset_id, "files.json")
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    data = _get_json(f"{API}/files/{asset_id}")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f)
-    return data
+    """The asset's file listing, cached with the downloads so re-renders work offline."""
+    path = os.path.join(downloads.cache_dir("polyhaven", asset_id), "files.json")
+    if not os.path.isfile(path):
+        data = _get_json(f"{API}/files/{asset_id}")
+        with open(path + ".part", "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(path + ".part", path)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def _pick(entry: dict, resolution: str, formats: tuple[str, ...]) -> dict:
@@ -97,7 +78,7 @@ def fetch_hdri(asset_id: str, resolution: str = "2k", project_dir: str | None = 
     entry = _files(asset_id, project_dir)["hdri"]
     f = _pick(entry, resolution, ("hdr", "exr"))
     ext = os.path.splitext(f["url"])[1]
-    return _download(f["url"], os.path.join(_cache_dir(project_dir), asset_id, f"{asset_id}_{resolution}{ext}"))
+    return _download(f["url"], f"{asset_id}/{asset_id}_{resolution}{ext}", project_dir)
 
 
 def use_hdri(
@@ -177,7 +158,7 @@ def texture_material(
             continue
         f = _pick(files[key], resolution, ("png", "jpg", "exr"))
         ext = os.path.splitext(f["url"])[1]
-        path = _download(f["url"], os.path.join(_cache_dir(project_dir), asset_id, f"{asset_id}_{key}_{resolution}{ext}"))
+        path = _download(f["url"], f"{asset_id}/{asset_id}_{key}_{resolution}{ext}", project_dir)
         tex = nt.nodes.new("ShaderNodeTexImage")
         tex.image = bpy.data.images.load(path, check_existing=True)
         if not is_color:
@@ -206,10 +187,10 @@ def import_model(
 ) -> list[bpy.types.Object]:
     """Import a Poly Haven model (glTF with its textures) and return the new objects."""
     gltf = _pick(_files(asset_id, project_dir)["gltf"], resolution, ("gltf",))
-    folder = os.path.join(_cache_dir(project_dir), asset_id, f"gltf_{resolution}")
-    main = _download(gltf["url"], os.path.join(folder, os.path.basename(gltf["url"])))
-    for rel, inc in (gltf.get("include") or {}).items():
-        _download(inc["url"], os.path.join(folder, rel))
+    folder = f"{asset_id}/gltf_{resolution}"
+    for rel, inc in (gltf.get("include") or {}).items():  # textures first, so the glTF finds them
+        _download(inc["url"], f"{folder}/{rel}", project_dir)
+    main = _download(gltf["url"], f"{folder}/{os.path.basename(gltf['url'])}", project_dir)
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=main)
     new = [o for o in bpy.data.objects if o not in before]

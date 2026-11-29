@@ -48,7 +48,7 @@ You are directing films inside `local-montage`, a deterministic, code-driven 3D 
 
 ## 3b. Real-World Content Toolbox
 
-Reach for these whenever the subject is something real. A real protein, mountain range, city, room or person on screen beats a stand-in. Every downloader caches into the project's `assets/` folder on first use, so later cuts and `deliver` work offline. Run `npm run doctor` if a helper says its extension is missing; `npm run doctor -- --fix` installs it.
+Reach for these whenever the subject is something real. A real protein, mountain range, city, room or person on screen beats a stand-in. Downloads go once into a shared cache outside every project (`<repo>/.cache/downloads/`), so they never bloat a project's Git history. Later cuts and `deliver` reuse them offline. Each project keeps a small `assets/downloads.json` manifest listing source, licence, SHA-256 and credit line for everything it used. Don't copy downloaded files into `assets/` yourself. Run `npm run doctor` if a helper says its extension is missing; `npm run doctor -- --fix` installs it.
 
 | The film shows... | Use |
 |---|---|
@@ -71,7 +71,7 @@ Reach for these whenever the subject is something real. A real protein, mountain
   - On a landscape, pass `terrain=land`, the object from `add_terrain`. Buildings then use the terrain's position and scale (so `size` is ignored), sit on the slope and follow the terrain if moved. The town can be anywhere inside the terrain square; it doesn't have to be the centre.
   - Without `terrain`, they stand on flat ground at z=0.
 - Use 1.3–2.5 exaggeration for gentle terrain and 1.0–1.5 for the Alps or Himalaya. Light with a low sun (30–45° elevation) for relief.
-- **Credits are required on screen or in the description:** imagery "Sentinel-2 cloudless – s2maps.eu by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016)"; buildings "© OpenStreetMap contributors".
+- **Credits are required on screen or in the description:** elevation (Terrain Tiles / AWS Open Data), satellite imagery (EOX Sentinel-2 cloudless) and buildings (© OpenStreetMap contributors); molecules should credit the RCSB PDB. You don't need to remember the wording: in any shot script, `from helpers import downloads; downloads.credits()` returns the exact lines this project needs (read from `assets/downloads.json`). Put them on the end card or in the video description.
 - BlenderGIS is also installed for GIS files the user provides: `addon_utils.enable("BlenderGIS")`, then `bpy.ops.importgis.georaster(filepath=...)` (GeoTIFF DEM), `.shapefile(filepath=...)`, `.osm_file(filepath=...)`.
 
 **`from helpers import polyhaven`** (CC0, no credit needed; IDs from polyhaven.com URLs)

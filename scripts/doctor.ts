@@ -359,6 +359,29 @@ print('DOCTOR_BLENDER:' + json.dumps({'version': v, 'python': py, 'engines': eng
       : `not found: use Manim Text/MarkupText, or KaTeX overlays for equations. To add it: ${isWin ? 'winget install MiKTeX.MiKTeX' : 'install TeX Live'}`,
   });
 
+  // 9. Shared download cache (Poly Haven, terrain tiles, OpenStreetMap, PDB), outside project Git
+  const dlCache = process.env.MONTAGE_DOWNLOAD_CACHE?.trim() || path.join(REPO_ROOT, '.cache', 'downloads');
+  let dlBytes = 0;
+  let dlFiles = 0;
+  const walk = (d: string) => {
+    if (!fs.existsSync(d)) return;
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else {
+        dlFiles++;
+        dlBytes += fs.statSync(p).size;
+      }
+    }
+  };
+  walk(dlCache);
+  results.push({
+    name: 'Download cache (info)',
+    required: false,
+    ok: true,
+    detail: `${dlFiles} files, ${(dlBytes / 1048576).toFixed(0)} MB at ${dlCache} (safe to delete; refetched on demand)`,
+  });
+
   const hasEleven = Boolean(process.env.ELEVENLABS_API_KEY?.trim());
   const hasFal = Boolean(process.env.FAL_KEY?.trim());
   results.push({

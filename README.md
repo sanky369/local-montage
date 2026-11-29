@@ -35,7 +35,7 @@ npm run doctor
 | Parakeet speech model | `audio_transcribe` | Word-level narration timings |
 | KaTeX (npm) | `scripts/add-katex.ts` | Typeset equations in HyperFrames overlays |
 
-No-install helpers: `helpers.polyhaven` (CC0 HDRIs, textures, models), `helpers.terrain` (real elevation, satellite imagery, OpenStreetMap buildings), `lookdev.add_cinematic_finish` (motion blur, glare, lens distortion, vignette). Manim's `MathTex` also needs LaTeX (`winget install MiKTeX.MiKTeX`), which the doctor reports but does not install.
+No-install helpers: `helpers.polyhaven` (CC0 HDRIs, textures, models), `helpers.terrain` (real elevation, satellite imagery, OpenStreetMap buildings), `lookdev.add_cinematic_finish` (motion blur, glare, lens distortion, vignette). Their downloads go into a shared cache, `.cache/downloads/` (or `MONTAGE_DOWNLOAD_CACHE`), outside every project's Git. Each project tracks only `assets/downloads.json`, listing source, licence, SHA-256 and the credit line it must show. Manim's `MathTex` also needs LaTeX (`winget install MiKTeX.MiKTeX`), which the doctor reports but does not install.
 
 Run the automated test suites:
 
