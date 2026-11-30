@@ -35,7 +35,7 @@ npm run doctor
 | Parakeet speech model | `audio_transcribe` | Word-level narration timings |
 | KaTeX (npm) | `scripts/add-katex.ts` | Typeset equations in HyperFrames overlays |
 
-No-install helpers: `helpers.polyhaven` (CC0 HDRIs, textures, models), `helpers.terrain` (real elevation, satellite imagery, OpenStreetMap buildings), `lookdev.add_cinematic_finish` (motion blur, glare, lens distortion, vignette). Their downloads go into a shared cache, `.cache/downloads/` (or `MONTAGE_DOWNLOAD_CACHE`), outside every project's Git. Each project tracks only `assets/downloads.json`, listing source, licence, SHA-256 and the credit line it must show. Manim's `MathTex` also needs LaTeX (`winget install MiKTeX.MiKTeX`), which the doctor reports but does not install.
+No-install helpers: `helpers.polyhaven` (CC0 HDRIs, textures, models), `helpers.terrain` (real elevation, satellite imagery, OpenStreetMap buildings), `lookdev.add_cinematic_finish` (motion blur, glare, lens distortion, vignette). Their downloads go into a shared cache, `.cache/downloads/` (or `MONTAGE_DOWNLOAD_CACHE`), outside every project's Git. Each project tracks only `assets/downloads.json`, listing source, licence, SHA-256 and the credit line it must show. Manim's `MathTex` also needs LaTeX (`winget install MiKTeX.MiKTeX` on Windows, TeX Live or MacTeX on macOS, TeX Live on Linux), which the doctor reports but does not install.
 
 Run the automated test suites:
 
@@ -108,3 +108,13 @@ Add to `~/.gemini/config/mcp_config.json`:
   }
 }
 ```
+
+## Directing a Film
+
+Connect the MCP server first (above): it supplies the production tools. Then start an agent chat in this repository and ask for a video. The [directing playbook](skills/local-montage/SKILL.md) tells the agent what to ask you and in which order to work.
+
+- **Codex** discovers the playbook through `.agents/skills/local-montage`. Invoke it explicitly with `$local-montage`.
+- **Claude Code and other agents:** ask the agent to read `skills/local-montage/SKILL.md` before it starts.
+- **Windows:** `.agents/skills/local-montage` is a symlink. If Git checks it out as a plain text file, enable Developer Mode, run `git config core.symlinks true`, and check the file out again. Or point the agent at `skills/local-montage/SKILL.md` directly.
+
+A final render can exceed the 600-second tool timeout above. The playbook's "Long renders" section shows how to run it in the background with `scripts/mcp-call.ts`.

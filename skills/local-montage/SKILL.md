@@ -9,9 +9,38 @@ You are directing films inside `local-montage`, a deterministic, code-driven 3D 
 
 ## 1. Pre-Production & Pacing
 
-- **Pitch 3 visual concepts first** when asked for an open-ended film (vary visual metaphor, camera language, and palette).
+Work through these steps in order. **Do not record the full narration or run a `final` cut until step 4 is approved.** Keep choices the user already made. If they delegate a choice, make it and tell them what you chose.
+
+1. **Plan.** Split the script into shots and write the plan down, using the planning rules below.
+2. **Ask for the visual direction and the voice in one message, then wait for the answer.**
+   - *Visual world:* for an open brief, pitch three concrete concepts. Describe how the same moment would look and move in each, and recommend one.
+   - *Voice:* offer 2-4 named voices from the list below plus captions-only. Asking which provider to use is not enough; the user must pick a voice.
+3. **Show samples of the chosen direction.** Render one representative `blender_still`, and one script line per candidate voice with `audio_generate`. If the user rejects a sample, revise it and show it again.
+4. **Get approval** of the sample still and the voice.
+5. **Record the narration and measure it** before building shots. Derive each shot's `durationSec` and cue frames from the real audio with `audio_transcribe`. Trim the script now if it runs long.
+6. **Animatic, then approval, for films over 20 seconds.** Run `cut` with `mode: "animatic"` so the user can judge pacing and framing in seconds.
+7. **Final cut**, following section 6.
+
+**Voices.** Pass `voiceId` to `audio_generate` every time. Without it, ElevenLabs silently uses George. These are ElevenLabs premade voices:
+
+| Voice | `voiceId` | Delivery |
+|---|---|---|
+| George | `JBFqnCBsd6RMkjVDRZzb` | British, warm storyteller |
+| Alice | `Xb7hH8MSUJpSbSDYk0k2` | British, clear educator |
+| Daniel | `onwK4e9ZLuTAKqWW03F9` | British, steady broadcaster |
+| Matilda | `XrExE9yKIg1WjnnlVkGX` | American, knowledgeable, upbeat |
+| Brian | `nPczCjzI2devNBz1zQrb` | American, deep, comforting |
+| River | `SAz9YHcvj6GT2YYXdXww` | American, neutral, calm |
+
+- For other voices, ask the user for an ID from their ElevenLabs library.
+- With only `FAL_KEY` set, there is one American English voice and `voiceId` is ignored.
+- With neither key, offer captions-only or ask the user for a recorded narration file.
+- `audio_generate` writes to the project's `.montage/audio-cache/`. Copy the approved narration to `assets/vo/` and reference that copy in `timeline.json`.
+- ElevenLabs Music can return 402 on accounts without a paid plan. Try one short music request early. If it fails, try `audio_sfx_search`, then ask the user for a track or tell them the film will have no music.
+
+**Planning rules:**
+
 - **Check the toolbox while planning (section 3b):** for each beat, ask whether a real thing would explain it better than an abstraction. That could be a real molecule, a real landscape, a real-world object or room, a person, or a Manim graph. Note the chosen tool per shot in the plan, along with any credits it requires.
-- **Animatic before shaders (> 20s films):** For narrative films longer than 20 seconds, generate a fast `"animatic"` cut (`cut` with `mode: "animatic"`) first so the user can approve story beats, pacing, and camera framing in seconds before committing GPU time to lit 3D renders.
 - **Score & foley are first-class cues:** Plan one continuous music arc plus frame-accurate foley cues in `timeline.json` (`cues` / `tracks.audio`) synced to page turns, strokes, impacts, light reveals, and title drops. Search local SFX with `audio_sfx_search` or generate cached BYOK stems with `audio_generate`.
 
 ## 2. Art Direction Guardrails
@@ -139,7 +168,7 @@ It is synchronous and passes `hyperframes check`. Prefer it for any equation tha
   - **In `overlays`:** transparent by default, layered over 3D shots with `fit: "frame"`.
 
   The compositor renders the scene at the timeline's resolution and fps (half size in draft cuts). It holds the last frame if the animation is shorter than `durationSec` and trims it if longer, then caches it like any shot.
-  - LaTeX is not installed by default, so use `Text` / `MarkupText` / `DecimalNumber`, not `MathTex` / `Tex`. Put formulas in a KaTeX overlay, or ask the user to install MiKTeX.
+  - LaTeX is optional. `npm run doctor` reports whether `latex` is on `PATH`. If it is not, use `Text` / `MarkupText` / `DecimalNumber`, not `MathTex` / `Tex`, and put formulas in a KaTeX overlay or ask the user to install LaTeX (MiKTeX on Windows, TeX Live or MacTeX on macOS, TeX Live on Linux).
   - Match the film's palette with hex colors (`color="#46e6ff"`), and keep text above ~30 px font size.
   - Check the scene before cutting (there is no Manim still tool in the MCP server). From the project folder, run `<repo>/.tools/manim-venv/Scripts/python -m manim render -s -ql shots/<file>.py [SceneName]` (`bin/python` on macOS/Linux). It writes the last frame as a PNG under `media/images/`; inspect it, then delete `media/`.
   - A file with several `Scene` classes needs `"scene"` on the clip; the cut fails with the list of names otherwise. Scenes run from the project folder, so `from assets import palette` works, and edits to imported `assets/*.py` re-render the clip.
@@ -182,7 +211,20 @@ It is synchronous and passes `hyperframes check`. Prefer it for any equation tha
 Never cut blindly:
 1. **Write:** `shot_write` / `asset_import` / `texture_render`.
 2. **Describe:** `blender_describe` (verifies frustum `in_frame` flags, transforms, lights).
-3. **Look:** `blender_still` (1–3 frames) or `hyperframes_check` (lint + check + snapshots) — inspect every returned PNG before cutting.
+3. **Look:** `blender_still` (1–3 frames) or `hyperframes_check` (lint + check + snapshots) — inspect every returned PNG before cutting. `blender_still` accepts at most 3 frames per call, so use several calls for a long shot: check the start, the end and every narration beat. Repeat after every camera or layout edit, because labels that fit before can leave the frame.
 4. **Cut & Review:** Run `cut` (`animatic` -> `draft` -> `final`), share the returned `studioUrl`, and inspect the 4 filmstrip frames.
 5. **Notes Loop:** Call `notes_list` -> inspect both `[annotatedFullFramePng, croppedRegionPng]` -> optionally `version_blame` -> edit ONLY targeted shot/asset -> `blender_still` -> `cut` -> `notes_resolve`.
 6. **Deliver:** Run `deliver(slug, cutHash, resolution="1080p"|"4k")` from the approved Git hash. The delivery keeps the timeline's own aspect ratio, fitted inside 1920x1080 / 3840x2160 (upright for portrait); only 16:9, 9:16 and 1:1 use HyperFrames resolution presets, other shapes render overlays at their composition size and scale them to the frame. `cutHash` and other version refs accept ancestry forms such as `HEAD~1`.
+
+**Blender pitfall:** `bpy.ops.object.transform_apply(scale=True)` also applies location and rotation, which moves the object's origin to the world origin and breaks later moves and scale animation. Always write `transform_apply(location=False, rotation=False, scale=True)`. If `blender_describe` shows correct locations but the still is wrong, look for this first.
+
+**Long renders:** a `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run the cut from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours:
+
+```bash
+mkdir -p projects/<slug>/.montage/tmp && echo '{"slug":"<slug>","mode":"final","message":"v1"}' | npx tsx scripts/mcp-call.ts cut - > projects/<slug>/.montage/tmp/cut.log 2>&1
+```
+
+- Run only one cut at a time, and no `blender_still` while it runs, because they share one Blender worker.
+- `projects/<slug>/.montage/live-status.json` shows progress. The log ends with `"ok": true` and the `cutHash`.
+- A re-cut renders only changed shots. Deleting `.montage/cache` forces every shot to render again, and editing a shared `assets/*.py` re-renders every shot that imports it.
+- After the cut, look at frames from every shot in the MP4, including the first and last. The 4 filmstrip frames do not cover the film.
