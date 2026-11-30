@@ -2,6 +2,12 @@
 
 A 100% local, agent-native 3D & motion video studio. Zero video diffusion models — every frame is programmed as real code in **Blender 5.3** (`EEVEE` raytracing / `CYCLES` OptiX/Metal, `AgX`, `Fog Glow`, real-world toolbox helpers), **HyperFrames** (HTML/CSS/GSAP + KaTeX), and **Manim** (3Blue1Brown-style math animation), compiled onto a multi-track **FFmpeg** timeline with AST-aware SHA-256 shot caching, a shared download cache (`.cache/downloads/`), Git-backed cut versioning, and a dark-mode **Browser Review Studio** with frame-pinned region notes.
 
+## Demo
+
+[![Everything is fields (Quantum Field Theory Explained)](https://img.youtube.com/vi/yys3caeuBt4/maxresdefault.jpg)](https://youtu.be/yys3caeuBt4)
+
+[Watch "Everything is fields (Quantum Field Theory Explained)" on YouTube](https://youtu.be/yys3caeuBt4).
+
 ## Architecture
 
 ![local-montage Architecture](./local_montage_architecture_whiteboard.jpg)
@@ -49,6 +55,9 @@ npm run verify:cinema      # 6s 2-shot cinema film (HyperFrames textures, pencil
 ```
 
 ## Running the Studio & MCP Server
+
+> [!WARNING]
+> **Only run projects you trust.** Shot scripts and Manim scenes are ordinary Python, and HyperFrames pages run JavaScript in a browser. Nothing is sandboxed: rendering a project can read, change or delete anything your user account can. Read the code in a project from someone else before you render it, and treat agent-written shots the same way.
 
 - **Review Studio UI (`http://127.0.0.1:4320`):**
   ```bash
@@ -118,3 +127,9 @@ Connect the MCP server first (above): it supplies the production tools. Then sta
 - **Windows:** `.agents/skills/local-montage` is a symlink. If Git checks it out as a plain text file, enable Developer Mode, run `git config core.symlinks true`, and check the file out again. Or point the agent at `skills/local-montage/SKILL.md` directly.
 
 A final render can exceed the 600-second tool timeout above. The playbook's "Long renders" section shows how to run it in the background with `scripts/mcp-call.ts`.
+
+## License
+
+Copyright (C) 2026 Sanket Dongre. local-montage is free software: you can redistribute it and modify it under the terms of the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty. See [LICENSE](LICENSE).
+
+Films you make with local-montage are yours; this license does not cover rendered output. Shot scripts that use Blender's Python API are a separate matter if you publish them: see [Blender's license FAQ](https://www.blender.org/support/faq/). Tools and assets you download or install separately (Blender, its add-ons, FFmpeg, GSAP, KaTeX, HyperFrames, Manim, Poly Haven, map and terrain data, voices and music) keep their own terms.
