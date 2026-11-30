@@ -4,6 +4,7 @@ import { registerInspectTools } from './tools/inspect.js';
 import { registerNotesTools } from './tools/notes.js';
 import { registerProjectTools } from './tools/project.js';
 import { registerRenderTools } from './tools/render.js';
+import { registerTemplateTools } from './tools/templates.js';
 import { registerVersionTools } from './tools/version.js';
 
 export function createMontageMcpServer(): McpServer {
@@ -20,6 +21,7 @@ export function createMontageMcpServer(): McpServer {
   );
 
   registerProjectTools(server);
+  registerTemplateTools(server);
   registerInspectTools(server);
   registerRenderTools(server);
   registerNotesTools(server);

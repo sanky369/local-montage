@@ -197,6 +197,18 @@ export function getProjectDir(slug: string): string {
   return path.join(getProjectsRoot(), slug);
 }
 
+export function getTemplatesRoot(): string {
+  const root = process.env.TEMPLATES_ROOT?.trim()
+    ? path.resolve(process.env.TEMPLATES_ROOT)
+    : path.join(REPO_ROOT, 'templates');
+  fs.mkdirSync(root, { recursive: true });
+  return root;
+}
+
+export function getTemplateDir(slug: string): string {
+  return path.join(getTemplatesRoot(), slug);
+}
+
 export function getBlenderWorkerUrl(): string {
   const port = process.env.BLENDER_WORKER_PORT?.trim() || '4322';
   return `http://127.0.0.1:${port}`;

@@ -18,9 +18,109 @@ export const ProjectConfigSchema = z.object({
   aspect: AspectRatioSchema.default('16:9'),
   audioSampleRate: z.number().int().positive().default(48000),
   defaultEngine: z.enum(['EEVEE_NEXT', 'CYCLES']).default('EEVEE_NEXT'),
+  template: z.string().optional(),
   createdAt: z.string().optional(),
 });
 export type ProjectConfig = z.infer<typeof ProjectConfigSchema>;
+
+export const ThemeTemplateFileKindSchema = z.enum([
+  'asset',
+  'overlay_reference',
+  'shot_reference',
+  'plan_reference',
+  'other',
+]);
+export type ThemeTemplateFileKind = z.infer<typeof ThemeTemplateFileKindSchema>;
+
+export const ThemeTemplateFileSchema = z.object({
+  templatePath: z.string().min(1),
+  projectPath: z.string().min(1),
+  kind: ThemeTemplateFileKindSchema,
+  description: z.string().optional(),
+});
+export type ThemeTemplateFile = z.infer<typeof ThemeTemplateFileSchema>;
+
+export const ThemeTemplateSchema = z.object({
+  version: z.literal(1).default(1),
+  slug: z.string().min(1).regex(/^[a-zA-Z0-9_-]+$/),
+  name: z.string().min(1),
+  description: z.string().min(1),
+  sourceProject: z.string().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  format: z
+    .object({
+      aspect: AspectRatioSchema.default('16:9'),
+      width: z.number().int().positive().default(1920),
+      height: z.number().int().positive().default(1080),
+      fps: z.number().int().min(1).max(120).default(24),
+      defaultEngine: z.enum(['EEVEE_NEXT', 'CYCLES']).default('EEVEE_NEXT'),
+    })
+    .default({ aspect: '16:9', width: 1920, height: 1080, fps: 24, defaultEngine: 'EEVEE_NEXT' }),
+  visualRegister: z.string().default('custom'),
+  palette: z
+    .object({
+      background: z.string().optional(),
+      surface: z.string().optional(),
+      text: z.string().optional(),
+      primary: z.string().optional(),
+      secondary: z.string().optional(),
+      accents: z.record(z.string(), z.string()).default({}),
+    })
+    .default({ accents: {} }),
+  typography: z
+    .object({
+      displayFont: z.string().optional(),
+      bodyFont: z.string().optional(),
+      monoFont: z.string().optional(),
+      captionStyle: z.string().optional(),
+      cssNotes: z.string().optional(),
+    })
+    .default({}),
+  blenderStyle: z
+    .object({
+      engine: RenderEngineSchema.optional(),
+      samples: z.number().int().positive().optional(),
+      bloomStrength: z.number().nonnegative().optional(),
+      worldBgRgb: z.tuple([z.number(), z.number(), z.number()]).optional(),
+      cameraLensMm: z.number().positive().optional(),
+      lookdevNotes: z.string().optional(),
+      finishNotes: z.string().optional(),
+      sharedModules: z.array(z.string()).default([]),
+    })
+    .default({ sharedModules: [] }),
+  overlayStyle: z
+    .object({
+      engine: z.enum(['hyperframes', 'manim', 'both', 'none']).optional(),
+      animationFeel: z.string().optional(),
+      katex: z.boolean().optional(),
+      layoutNotes: z.string().optional(),
+    })
+    .default({}),
+  voiceAndAudio: z
+    .object({
+      provider: z.enum(['elevenlabs', 'fal', 'local', 'none']).optional(),
+      voiceName: z.string().optional(),
+      voiceId: z.string().optional(),
+      deliveryNotes: z.string().optional(),
+      musicStyle: z.string().optional(),
+      duckUnderVoice: z.boolean().optional(),
+      audioNotes: z.string().optional(),
+    })
+    .default({}),
+  presentationStyle: z
+    .object({
+      scriptingStyle: z.string().optional(),
+      pacingNotes: z.string().optional(),
+      openingHookPattern: z.string().optional(),
+      closingPattern: z.string().optional(),
+      shotStructure: z.string().optional(),
+    })
+    .default({}),
+  files: z.array(ThemeTemplateFileSchema).default([]),
+  previewImage: z.string().optional(),
+});
+export type ThemeTemplate = z.infer<typeof ThemeTemplateSchema>;
 
 export const TextureSpecSchema = z.object({
   id: z.string().min(1),

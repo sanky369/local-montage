@@ -126,7 +126,11 @@ Connect the MCP server first (above): it supplies the production tools. Then sta
 - **Claude Code and other agents** pick up the playbook automatically via `CLAUDE.md` / `AGENTS.md` in the repo root (or you can point any agent at `skills/local-montage/SKILL.md` directly).
 - **Windows:** `.agents/skills/local-montage` is a symlink. Even if Git checks it out as a plain text file, `AGENTS.md` and `CLAUDE.md` still direct agents to `skills/local-montage/SKILL.md` (or enable Developer Mode, run `git config core.symlinks true`, and check out the symlink again).
 
-A final render can exceed the 600-second tool timeout above. The playbook's "Long renders" section shows how to run it in the background with `scripts/mcp-call.ts`.
+A final render can exceed the 600-second tool timeout above. The agent always cuts a fast low-res `draft` first for your review in Review Studio, then asks whether you want final `1080p` or `4K` delivery (using background `scripts/mcp-call.ts` for long renders).
+
+### Design Themes & Series Templates
+
+After a rough `draft` or final `1080p`/`4K` cut is approved, the agent will offer to save the film's visual identity (presentation/scripting style, palette, fonts, Blender lookdev/helpers, overlay conventions, and voice/audio choices) as a reusable template under `templates/<slug>/` (gitignored locally). Future projects can inherit a saved theme via `project_create(..., template="<slug>")`.
 
 ## License
 

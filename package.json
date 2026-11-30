@@ -19,7 +19,8 @@
     "verify:studio": "tsx scripts/verify-studio.ts",
     "verify:regressions": "tsx scripts/verify-regressions.ts",
     "verify:e2e": "tsx scripts/verify-e2e.ts",
-    "verify:cinema": "tsx scripts/verify-cinema.ts"
+    "verify:cinema": "tsx scripts/verify-cinema.ts",
+    "verify:templates": "tsx scripts/verify-templates.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",

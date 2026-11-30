@@ -35,6 +35,10 @@ async function main() {
     console.log(`Registered MCP tools (${names.length}):`, names.join(', '));
     for (const reqTool of [
       'project_create',
+      'template_list',
+      'template_get',
+      'template_save',
+      'template_delete',
       'shot_write',
       'timeline_write',
       'blender_describe',

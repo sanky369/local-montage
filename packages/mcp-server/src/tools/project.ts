@@ -9,7 +9,9 @@ import {
   getProjectDir,
   getProjectsRoot,
   getStudioUrl,
+  type ThemeTemplate,
 } from '@local-montage/shared';
+import { loadThemeTemplate } from './templates.js';
 import {
   ensureProjectGitRepo,
   getCurrentBranch,
@@ -29,15 +31,16 @@ export function registerProjectTools(server: McpServer): void {
   server.registerTool(
     'project_create',
     {
-      description: 'Create a new local-montage film project initialized as a Git repo with default timeline.json.',
+      description: 'Create a new local-montage film project initialized as a Git repo with default timeline.json, optionally inheriting a saved design theme template.',
       inputSchema: z.object({
         slug: z.string().regex(/^[a-zA-Z0-9_-]+$/).describe('URL-safe project folder slug'),
         title: z.string().min(1),
-        aspect: AspectRatioSchema.default('16:9'),
-        fps: z.number().int().min(1).max(120).default(24),
+        template: z.string().optional().describe('Optional saved theme template slug to inherit format, shared assets, and visual/audio/scripting style'),
+        aspect: AspectRatioSchema.optional(),
+        fps: z.number().int().min(1).max(120).optional(),
         width: z.number().int().positive().optional(),
         height: z.number().int().positive().optional(),
-        defaultEngine: z.enum(['EEVEE_NEXT', 'CYCLES']).default('EEVEE_NEXT'),
+        defaultEngine: z.enum(['EEVEE_NEXT', 'CYCLES']).optional(),
       }),
     },
     async (args) => {
@@ -49,29 +52,78 @@ export function registerProjectTools(server: McpServer): void {
           throw new Error(`Project "${args.slug}" already exists at ${projectDir}. Use project_open instead.`);
         }
 
+        let loadedTemplate: { template: ThemeTemplate; templateDir: string } | null = null;
+        if (args.template) {
+          loadedTemplate = loadThemeTemplate(args.template);
+        }
+        const tpl = loadedTemplate?.template;
+
+        // Check every bundled asset before creating anything: a project silently missing its theme modules is worse than an error
+        if (loadedTemplate && tpl) {
+          const missing = tpl.files
+            .filter((f) => f.kind === 'asset')
+            .filter((f) => {
+              const src = resolveContainedPath(loadedTemplate.templateDir, f.templatePath);
+              return !fs.existsSync(src) || !fs.statSync(src).isFile();
+            })
+            .map((f) => f.templatePath);
+          if (missing.length > 0) {
+            throw new Error(
+              `Theme template "${tpl.slug}" is incomplete: missing bundled asset file(s) ${missing.join(', ')}. Re-save it with template_save(overwrite=true).`,
+            );
+          }
+        }
+
+        const aspect = args.aspect ?? tpl?.format.aspect ?? '16:9';
+        const fps = args.fps ?? tpl?.format.fps ?? 24;
+        const defaultEngine = args.defaultEngine ?? tpl?.format.defaultEngine ?? 'EEVEE_NEXT';
+
         const dims =
           args.width && args.height
             ? { width: args.width, height: args.height }
-            : args.aspect === '9:16'
-              ? { width: 1080, height: 1920 }
-              : args.aspect === '1:1'
-                ? { width: 1080, height: 1080 }
-                : { width: 1920, height: 1080 };
+            : !args.aspect && tpl?.format.width && tpl?.format.height
+              ? { width: tpl.format.width, height: tpl.format.height }
+              : aspect === '9:16'
+                ? { width: 1080, height: 1920 }
+                : aspect === '1:1'
+                  ? { width: 1080, height: 1080 }
+                  : { width: 1920, height: 1080 };
 
         fs.mkdirSync(path.join(projectDir, 'shots'), { recursive: true });
         fs.mkdirSync(path.join(projectDir, 'assets', 'textures'), { recursive: true });
         fs.mkdirSync(path.join(projectDir, 'assets', 'sfx'), { recursive: true });
         fs.mkdirSync(path.join(projectDir, '.montage', 'notes'), { recursive: true });
 
+        const copiedAssets: string[] = [];
+        let copiedPyAsset = false;
+        if (loadedTemplate && tpl) {
+          for (const f of tpl.files) {
+            if (f.kind !== 'asset') continue;
+            const src = resolveContainedPath(loadedTemplate.templateDir, f.templatePath);
+            const dest = resolveContainedPath(projectDir, f.projectPath);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(src, dest);
+            copiedAssets.push(f.projectPath);
+            if (f.projectPath.toLowerCase().endsWith('.py') && f.projectPath.startsWith('assets/')) {
+              copiedPyAsset = true;
+            }
+          }
+          const assetsInit = path.join(projectDir, 'assets', '__init__.py');
+          if (copiedPyAsset && !fs.existsSync(assetsInit)) {
+            fs.writeFileSync(assetsInit, '', 'utf8');
+          }
+        }
+
         const config = ProjectConfigSchema.parse({
           slug: args.slug,
           title: args.title,
           width: dims.width,
           height: dims.height,
-          fps: args.fps,
-          aspect: args.aspect,
+          fps,
+          aspect,
           audioSampleRate: 48000,
-          defaultEngine: args.defaultEngine,
+          defaultEngine,
+          template: tpl?.slug,
           createdAt: new Date().toISOString(),
         });
 
@@ -94,6 +146,21 @@ export function registerProjectTools(server: McpServer): void {
           project: config,
           projectDir,
           studioUrl: `${getStudioUrl()}/?project=${encodeURIComponent(config.slug)}`,
+          appliedTemplate: tpl
+            ? {
+                slug: tpl.slug,
+                name: tpl.name,
+                copiedAssets,
+                referenceFiles: tpl.files.filter((f) => f.kind !== 'asset'),
+                visualRegister: tpl.visualRegister,
+                palette: tpl.palette,
+                typography: tpl.typography,
+                blenderStyle: tpl.blenderStyle,
+                overlayStyle: tpl.overlayStyle,
+                voiceAndAudio: tpl.voiceAndAudio,
+                presentationStyle: tpl.presentationStyle,
+              }
+            : undefined,
           stage_timings_ms: { total_ms: Date.now() - t0 },
         });
       } catch (err) {

@@ -9,17 +9,19 @@ You are directing films inside `local-montage`, a deterministic, code-driven 3D 
 
 ## 1. Pre-Production & Pacing
 
-Work through these steps in order. **Do not record the full narration or run a `final` cut until step 4 is approved.** Keep choices the user already made. If they delegate a choice, make it and tell them what you chose.
+Work through these steps in order. **Do not record the full narration or run a `final`/`deliver` render until pre-production (step 4) and the low-res draft (step 7) are approved.** Keep choices the user already made. If they delegate a choice, make it and tell them what you chose.
 
-1. **Plan.** Split the script into shots and write the plan down, using the planning rules below.
-2. **Ask for the visual direction and the voice in one message, then wait for the answer.**
-   - *Visual world:* for an open brief, pitch three concrete concepts. Describe how the same moment would look and move in each, and recommend one.
-   - *Voice:* offer 2-4 named voices from the list below plus captions-only. Asking which provider to use is not enough; the user must pick a voice.
-3. **Show samples of the chosen direction.** Render one representative `blender_still`, and one script line per candidate voice with `audio_generate`. If the user rejects a sample, revise it and show it again.
+1. **Check saved templates & plan.** Call `template_list` first. If a saved design theme fits (or the user mentions a series/style), mention it alongside your plan; otherwise split the script into shots and write the plan down using the planning rules below. When reusing a template, call `template_get` to inspect its palette, typography, Blender lookdev, overlay conventions, voice, and scripting pattern, and pass `template: "<slug>"` to `project_create`.
+2. **Ask for the visual direction (or template confirmation) and the voice in one message, then wait for the answer.**
+   - *Visual world:* for an open brief without a chosen template, pitch three concrete concepts (or offer a matching saved template as an option). Describe how the same moment would look and move in each, and recommend one.
+   - *Voice:* offer 2-4 named voices from the list below plus captions-only (if using a template, include its saved voice as the recommended default). Asking which provider to use is not enough; the user must pick a voice.
+3. **Show samples of the chosen direction.** Render one representative `blender_still`, and one script line per candidate voice with `audio_generate` (unless reusing an already-approved template voice and the user confirms reusing it). If the user rejects a sample, revise it and show it again.
 4. **Get approval** of the sample still and the voice.
-5. **Record the narration and measure it** before building shots. Derive each shot's `durationSec` and cue frames from the real audio with `audio_transcribe`. Trim the script now if it runs long.
-6. **Animatic, then approval, for films over 20 seconds.** Run `cut` with `mode: "animatic"` so the user can judge pacing and framing in seconds.
-7. **Final cut**, following section 6.
+5. **Record the narration and measure it** before building shots. Derive each shot's `durationSec` and cue frames from the real audio with `audio_transcribe`. Trim the script now if it runs long. Copy approved narration to `assets/vo/` and reference via `filePath` in `tracks.audio`.
+6. **Animatic (optional, for > 20s complex staging).** Run `cut` with `mode: "animatic"` (fast Workbench preview) when you want to validate camera blocking and pacing before lighting/shaders.
+7. **MANDATORY fast low-res `draft` cut & user review.** Always run `cut(slug, mode="draft")` first (640px max / half-size, 16 samples). **Never skip straight to `final` or `deliver`** (`cut(mode="final")` refuses to run unless the latest draft cut matches the current project files, and `deliver` refuses any `cutHash` that is not a draft or final cut; re-cut `draft` after every edit). Share the returned `studioUrl` and filmstrip frames, then address any Review Studio notes (`notes_list` -> edit targeted shot -> re-cut `draft` -> `notes_resolve`) until the user approves the rough cut.
+8. **Ask final resolution (`1080p` vs `4K`) & render final delivery.** Once the draft is approved, **explicitly ask the user whether they want final `1080p` or `4K`** before starting the final render. Run `deliver(slug, cutHash, resolution="1080p"|"4k")` directly from the approved `cutHash` (for films over ~1 minute, run `deliver` in the background via `scripts/mcp-call.ts` — see Section 6).
+9. **Offer to save as a reusable template.** Once the rough draft (step 7) or final `1080p`/`4K` delivery (step 8) is approved, ask the user whether they want to save the film's presentation style, fonts, colors, Blender visualization/lookdev, overlays, voice, and scripting style as a reusable template via `template_save` so it can seed future videos in the series.
 
 **Voices.** Pass `voiceId` to `audio_generate` every time. Without it, ElevenLabs silently uses George. These are ElevenLabs premade voices:
 
@@ -121,6 +123,21 @@ Reach for these whenever the subject is something real. A real protein, mountain
   - Without a motion, people stand in an A-pose. Frame them mid-shot, or pose bones directly: `rig.pose.bones["mixamorig:RightArm"].rotation_euler`.
 - People are realistic: keep them as supporting elements in explainers. Don't put them in extreme close-up, and use Cycles or EEVEE with a Poly Haven HDRI so the skin reads naturally.
 
+## 3c. Custom Design Themes & Series Templates (`templates/<slug>/`)
+
+Save and reuse complete video identities (presentation/scripting style, palette, typography, Blender visualization & shared helper modules, HyperFrames/Manim overlay conventions, and voice/audio design) across episodes in a series:
+
+- `template_list()` — list saved templates (`slug`, `name`, `visualRegister`, `format`, `voiceName`, counts, preview status).
+- `template_get(templateSlug, includeFiles=true)` — read the full `template.json` spec, bundled asset/reference file contents, and inline preview PNG.
+- `project_create(slug, title, template="<slug>")` — inherits template `aspect`, `fps`, `width`/`height`, and `defaultEngine` (unless explicitly overridden), copies every `kind: "asset"` file (e.g. `assets/lattice.py`, `assets/palette.py`) into the new project's `assets/` (creating `assets/__init__.py` if needed), records `template` in `project.json`, and returns the design & presentation metadata plus `referenceFiles`.
+- `template_save(templateSlug, name, description, sourceProjectSlug?, overwrite?, format?, visualRegister?, palette?, typography?, blenderStyle?, overlayStyle?, voiceAndAudio?, presentationStyle?, assetFiles?, referenceFiles?, previewImagePath?)`:
+  - **`assetFiles`:** reusable modules/configs copied automatically into new projects (e.g. `["assets/lattice.py"]`).
+  - **`referenceFiles`:** representative shot/overlay/plan examples (e.g. `["shots/ov_open/index.html", "shots/s01_open.py", "PLAN.md"]`) bundled for inspiration so agents study CSS classes, GSAP timings, camera style, and narration structure without copying old episode shots verbatim. Never bundle `.montage/`, `deliveries/`, `assets/vo/`, or `.mp4`/`.wav`/`.mp3` files.
+  - **`previewImagePath`:** optional preview PNG (auto-captures latest cut's `poster.png` from `sourceProjectSlug` when omitted).
+- `template_delete(templateSlug)` — delete a saved template folder cleanly.
+
+**When to offer saving:** Ask the user right after they approve a **rough `draft` cut** or **final `1080p`/`4K` delivery** if they'd like to save the project's theme as a reusable template for future videos in the series.
+
 ## 4. HyperFrames 2D Composition Boilerplate
 
 Call `shot_write` with `initHyperframes: true` on `shots/s02_title/index.html`, then register a paused GSAP timeline on `window.__timelines["main"]`. For transparent overlays over 3D shots, set `html, body, #root { background: transparent !important; }` and mark the overlay `transparent: true` in `timeline.json`:
@@ -212,24 +229,25 @@ Never cut blindly:
 1. **Write:** `shot_write` / `asset_import` / `texture_render`.
 2. **Describe:** `blender_describe` (verifies frustum `in_frame` flags, transforms, lights).
 3. **Look:** `blender_still` (1–3 frames) or `hyperframes_check` (lint + check + snapshots) — inspect every returned PNG before cutting. `blender_still` accepts at most 3 frames per call, so use several calls for a long shot: check the start, the end and every narration beat. Repeat after every camera or layout edit, because labels that fit before can leave the frame.
-4. **Cut & Review:** Run `cut` (`animatic` -> `draft` -> `final`), share the returned `studioUrl`, and inspect the 4 filmstrip frames.
-5. **Notes Loop:** Call `notes_list` -> inspect both `[annotatedFullFramePng, croppedRegionPng]` -> optionally `version_blame` -> edit ONLY targeted shot/asset -> `blender_still` -> `cut` -> `notes_resolve`.
-6. **Deliver:** Run `deliver(slug, cutHash, resolution="1080p"|"4k")` from the approved Git hash. The delivery keeps the timeline's own aspect ratio, fitted inside 1920x1080 / 3840x2160 (upright for portrait); only 16:9, 9:16 and 1:1 use HyperFrames resolution presets, other shapes render overlays at their composition size and scale them to the frame. `cutHash` and other version refs accept ancestry forms such as `HEAD~1`.
+4. **Cut & Review (draft first!):** Always run `cut(slug, mode="draft")` first for fast low-res review (unless an explicit `animatic` precedes it), share the returned `studioUrl`, and inspect the 4 filmstrip frames.
+5. **Notes Loop:** Call `notes_list` -> inspect both `[annotatedFullFramePng, croppedRegionPng]` -> optionally `version_blame` -> edit ONLY targeted shot/asset -> `blender_still` -> `cut(mode="draft")` -> `notes_resolve`.
+6. **Ask Resolution & Deliver (`1080p` vs `4K`):** Once the draft is approved, **ask the user whether they want `1080p` or `4k`**, then run `deliver(slug, cutHash, resolution="1080p"|"4k")` from the approved Git hash. The delivery keeps the timeline's own aspect ratio, fitted inside 1920x1080 / 3840x2160 (upright for portrait); only 16:9, 9:16 and 1:1 use HyperFrames resolution presets, other shapes render overlays at their composition size and scale them to the frame. `cutHash` and other version refs accept ancestry forms such as `HEAD~1`.
+7. **Save Series Theme (ask user):** After rough draft or final delivery approval, ask if the user wants to save this film's style via `template_save`.
 
 **Blender pitfall:** `bpy.ops.object.transform_apply(scale=True)` also applies location and rotation, which moves the object's origin to the world origin and breaks later moves and scale animation. Always write `transform_apply(location=False, rotation=False, scale=True)`. If `blender_describe` shows correct locations but the still is wrong, look for this first.
 
-**Long renders:** a `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run the cut from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours and accepts a JSON arguments file directly (cross-platform):
+**Long renders:** a final `1080p`/`4k` delivery or `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run `deliver` (or `cut`) from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours and accepts a JSON arguments file directly (cross-platform):
 
-Write `projects/<slug>/.montage/tmp/cut-args.json` (`{"slug":"<slug>","mode":"final","message":"v1"}`), then run:
+Write `projects/<slug>/.montage/tmp/deliver-args.json` (`{"slug":"<slug>","cutHash":"<draftHash>","resolution":"1080p"}` or `"4k"`, or `cut-args.json` with `{"slug":"<slug>","mode":"draft","message":"v1"}`), then run:
 
 ```bash
 # macOS / Linux / Git Bash:
-npx tsx scripts/mcp-call.ts cut projects/<slug>/.montage/tmp/cut-args.json > projects/<slug>/.montage/tmp/cut.log 2>&1
+npx tsx scripts/mcp-call.ts deliver projects/<slug>/.montage/tmp/deliver-args.json > projects/<slug>/.montage/tmp/deliver.log 2>&1
 ```
 
 ```powershell
 # Windows PowerShell:
-npx tsx scripts/mcp-call.ts cut projects/<slug>/.montage/tmp/cut-args.json *> projects/<slug>/.montage/tmp/cut.log
+npx tsx scripts/mcp-call.ts deliver projects/<slug>/.montage/tmp/deliver-args.json *> projects/<slug>/.montage/tmp/deliver.log
 ```
 
 - Run only one cut at a time, and no `blender_still` while it runs, because they share one Blender worker.

@@ -253,6 +253,44 @@ export function versionLog(projectDir: string, limit = 50): {
   return { currentBranch, branches, cuts };
 }
 
+function readCutManifest(projectDir: string, hash: string): CutManifest | null {
+  const manifestPath = path.join(getCutDir(projectDir, hash), 'manifest.json');
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    return CutManifestSchema.parse(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
+/** Manifest of the cut rendered at exactly this ref, or null when that commit was never rendered as a cut. */
+export function getCutManifestForRef(projectDir: string, ref: string): CutManifest | null {
+  return readCutManifest(projectDir, resolveCutHash(projectDir, ref));
+}
+
+/** Most recent cut of one of the given modes in the current branch's whole history (no commit limit). */
+export function findLatestCut(projectDir: string, modes: Array<CutManifest['mode']>): CutManifest | null {
+  ensureProjectGitRepo(projectDir);
+  const hashes = git(projectDir, ['log', '--abbrev=8', '--format=%h']).split(/\r?\n/).filter(Boolean);
+  for (const hash of hashes) {
+    const manifest = readCutManifest(projectDir, hash);
+    if (manifest && modes.includes(manifest.mode) && fs.existsSync(manifest.mp4Path)) return manifest;
+  }
+  return null;
+}
+
+/**
+ * Project files that differ between a cut commit and the current working tree.
+ * `.montage/` is left out: review notes are written there after a cut and do not change the film.
+ */
+export function changedPathsSinceCut(projectDir: string, cutHash: string): string[] {
+  const resolved = resolveCutHash(projectDir, cutHash);
+  const scope = ['--', '.', ':(exclude).montage'];
+  const tracked = git(projectDir, ['diff', '--name-only', resolved, ...scope]);
+  const untracked = git(projectDir, ['ls-files', '--others', '--exclude-standard', ...scope]);
+  return [...new Set([...tracked.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean))];
+}
+
 export function versionBranch(projectDir: string, branchName: string, create = true): { branch: string; created: boolean } {
   const safeBranch = validateGitRef(branchName);
   ensureProjectGitRepo(projectDir);

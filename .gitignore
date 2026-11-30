@@ -10,5 +10,7 @@ __pycache__/
 .DS_Store
 projects/*
 !projects/.gitkeep
+templates/*
+!templates/.gitkeep
 .montage-mcp-images/
 .cache/
