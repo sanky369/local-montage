@@ -35,7 +35,7 @@ Work through these steps in order. **Do not record the full narration or run a `
 - For other voices, ask the user for an ID from their ElevenLabs library.
 - With only `FAL_KEY` set, there is one American English voice and `voiceId` is ignored.
 - With neither key, offer captions-only or ask the user for a recorded narration file.
-- `audio_generate` writes to the project's `.montage/audio-cache/`. Copy the approved narration to `assets/vo/` and reference that copy in `timeline.json`.
+- `audio_generate` writes to the project's `.montage/audio-cache/`. Copy the approved narration to `assets/vo/` and reference that file via `filePath` in `tracks.audio` (not a `prompt` cue in `cues`) so `deliver` uses the committed file offline without re-calling TTS.
 - ElevenLabs Music can return 402 on accounts without a paid plan. Try one short music request early. If it fails, try `audio_sfx_search`, then ask the user for a track or tell them the film will have no music.
 
 **Planning rules:**
@@ -218,10 +218,18 @@ Never cut blindly:
 
 **Blender pitfall:** `bpy.ops.object.transform_apply(scale=True)` also applies location and rotation, which moves the object's origin to the world origin and breaks later moves and scale animation. Always write `transform_apply(location=False, rotation=False, scale=True)`. If `blender_describe` shows correct locations but the still is wrong, look for this first.
 
-**Long renders:** a `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run the cut from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours:
+**Long renders:** a `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run the cut from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours and accepts a JSON arguments file directly (cross-platform):
+
+Write `projects/<slug>/.montage/tmp/cut-args.json` (`{"slug":"<slug>","mode":"final","message":"v1"}`), then run:
 
 ```bash
-mkdir -p projects/<slug>/.montage/tmp && echo '{"slug":"<slug>","mode":"final","message":"v1"}' | npx tsx scripts/mcp-call.ts cut - > projects/<slug>/.montage/tmp/cut.log 2>&1
+# macOS / Linux / Git Bash:
+npx tsx scripts/mcp-call.ts cut projects/<slug>/.montage/tmp/cut-args.json > projects/<slug>/.montage/tmp/cut.log 2>&1
+```
+
+```powershell
+# Windows PowerShell:
+npx tsx scripts/mcp-call.ts cut projects/<slug>/.montage/tmp/cut-args.json *> projects/<slug>/.montage/tmp/cut.log
 ```
 
 - Run only one cut at a time, and no `blender_still` while it runs, because they share one Blender worker.

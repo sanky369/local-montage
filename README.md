@@ -122,9 +122,9 @@ Add to `~/.gemini/config/mcp_config.json`:
 
 Connect the MCP server first (above): it supplies the production tools. Then start an agent chat in this repository and ask for a video. The [directing playbook](skills/local-montage/SKILL.md) tells the agent what to ask you and in which order to work.
 
-- **Codex** discovers the playbook through `.agents/skills/local-montage`. Invoke it explicitly with `$local-montage`.
-- **Claude Code and other agents:** ask the agent to read `skills/local-montage/SKILL.md` before it starts.
-- **Windows:** `.agents/skills/local-montage` is a symlink. If Git checks it out as a plain text file, enable Developer Mode, run `git config core.symlinks true`, and check the file out again. Or point the agent at `skills/local-montage/SKILL.md` directly.
+- **Codex & Antigravity** discover the playbook automatically through `.agents/skills/local-montage` (or `AGENTS.md`). On Codex, you can also invoke it explicitly with `$local-montage`.
+- **Claude Code and other agents** pick up the playbook automatically via `CLAUDE.md` / `AGENTS.md` in the repo root (or you can point any agent at `skills/local-montage/SKILL.md` directly).
+- **Windows:** `.agents/skills/local-montage` is a symlink. Even if Git checks it out as a plain text file, `AGENTS.md` and `CLAUDE.md` still direct agents to `skills/local-montage/SKILL.md` (or enable Developer Mode, run `git config core.symlinks true`, and check out the symlink again).
 
 A final render can exceed the 600-second tool timeout above. The playbook's "Long renders" section shows how to run it in the background with `scripts/mcp-call.ts`.
 
