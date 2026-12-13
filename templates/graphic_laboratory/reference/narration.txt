@@ -1,0 +1,23 @@
+You see a seven. A neural network starts with something much simpler. A grid of numbers. So how does it get from one to the other?
+
+Imagine laying squared paper over the ink. On this tiny grid, a blank square gets a zero. A fully inked square gets a one. A faint mark lands somewhere in between.
+
+Read across each row, and you get forty-nine numbers. Each one has a permanent address. Swap two numbers, and you may have moved a piece of the stroke.
+
+Now follow just three of those numbers into a single neuron. Each connection has a weight. A positive weight adds evidence. A negative one can take it away.
+
+Try the arithmetic. One times two gives two. Half times minus two gives minus one. The blank pixel contributes nothing. Add a bias of half, and the total is one and a half.
+
+Next comes a little hinge, called a rectifier. Positive numbers pass through. Negative numbers become zero. Without a bend like this, stacking linear layers would still give us just one linear rule.
+
+Our network has sixteen of these hidden neurons. Each sees the same picture through different weights. Together, they pass a new description of the image to the output layer.
+
+There's one score for each possible digit. A calculation called softmax turns those scores into probabilities that add up to one. Let's see what the untrained network thinks.
+
+It picks one. Seven gets barely nine percent. We know the correct label, so we can measure the mistake. The less probability it gave the right answer, the greater the loss.
+
+Backpropagation works backwards through the calculation. It tells us how sensitive the loss is to each weight. Then an optimizer takes a small step downhill. After one update, seven gets fourteen percent.
+
+We repeat that process with a thousand examples of different digits. Now our seven gets over ninety-seven percent. But there's a better test. What happens with a seven the network has never seen?
+
+This one has a different slant. We keep the weights fixed, and run the numbers forward. Seven again. That's one successful test. To find out how well it really learned, we'd need many more.

@@ -383,6 +383,7 @@ export class BlenderClient {
     samples?: number;
     outputDir: string;
     format?: 'png_sequence' | 'mp4';
+    resume?: boolean;
     transparent?: boolean;
   }) {
     return this.enqueue(async () => {
@@ -393,6 +394,7 @@ export class BlenderClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           async: true,
+          resume: params.resume,
           script_path: params.scriptPath,
           source: params.source,
           shot_id: params.shotId,

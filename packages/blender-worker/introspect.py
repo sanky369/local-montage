@@ -126,6 +126,7 @@ def describe_scene(scene: bpy.types.Scene) -> dict:
         entry = {
             "name": obj.name,
             "type": obj.type,
+            "entity": obj.get("montage_id"),
             "visible_render": not obj.hide_render,
             "location": [round(v, 4) for v in obj.matrix_world.translation],
             "rotation_euler": [round(v, 4) for v in obj.rotation_euler],
@@ -139,6 +140,15 @@ def describe_scene(scene: bpy.types.Scene) -> dict:
             "materials": materials,
             "visibility": vis,
         }
+        bounds = vis.get("ndc_bounds")
+        if bounds and obj.type == "FONT" and not obj.hide_render:
+            lines = max(1, len(obj.data.body.splitlines()))
+            height = (bounds["max_y"] - bounds["min_y"]) * scene.render.resolution_y / lines
+            entry["estimated_line_px"] = round(height, 1)
+            if vis["in_frame"] != "full":
+                entry["review"] = "Reframe clipped text"
+            elif height < scene.render.resolution_y / 36:
+                entry["review"] = "Enlarge text or move the camera closer"
         objects_info.append(entry)
 
         if obj.type == "LIGHT" and obj.data is not None:

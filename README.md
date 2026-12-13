@@ -128,6 +128,14 @@ Connect the MCP server first (above): it supplies the production tools. Then sta
 
 A final render can exceed the 600-second tool timeout above. The agent always cuts a fast low-res `draft` first for your review in Review Studio, then asks whether you want final `1080p` or `4K` delivery (using background `scripts/mcp-call.ts` for long renders).
 
+See [Production tools](PRODUCTION.md) for camera auditions, persistent jobs, storyboards, effects, interactive review and shared draft rendering.
+
+Draft MP4s fit inside 640×640 without upscaling. Blender drafts use at most 16 samples. Timeline coordinates stay in project pixels. Before rendering, the compositor checks source paths and probes local audio files for an audio stream. Prompt-based audio generation still runs at the audio stage.
+
+The `cut` result includes `review.sheets` and `review.reportPath` for drafts. Each PNG has up to five rows in timeline order, one shot per row, sampled at the start, middle and end. In `review.json`, sheet, row and frame indices start at zero. Shot end frames are exclusive. Transition overlaps split at the midpoint. Divide a frame number by `fps` to seek in seconds.
+
+The scan checks downscaled frames for near-black or near-white images and large changes within a shot. Findings give inclusive frame ranges to inspect. Intentional flashes or fades can trigger them. The scan cannot assess composition, legibility or creative intent. A failed scan returns `review.error` and preserves the cut. Run `npm run verify:draft` to test the proxy, overlays, cache and review report with synthetic media.
+
 ### Design Themes & Series Templates
 
 After a rough `draft` or final `1080p`/`4K` cut is approved, the agent will offer to save the film's visual identity (presentation/scripting style, palette, fonts, Blender lookdev/helpers, overlay conventions, and voice/audio choices) as a reusable template under `templates/<slug>/` (gitignored locally). Future projects can inherit a saved theme via `project_create(..., template="<slug>")`.

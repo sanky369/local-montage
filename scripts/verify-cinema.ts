@@ -253,8 +253,8 @@ animation.smooth_camera_dolly(cam, (-2.6, -4.2, 1.35), (-1.8, -3.5, 1.25), (0.4,
     assert.equal(cut1.ok, true);
     const probe1 = await probeMedia(cut1.mp4Path);
     console.log('Cinema Cut 1 probe:', { width: probe1.width, height: probe1.height, durationSec: probe1.durationSec, hasAudio: probe1.hasAudio });
-    assert.equal(probe1.width, 1920);
-    assert.equal(probe1.height, 1080);
+    assert.equal(probe1.width, 640);
+    assert.equal(probe1.height, 360);
     assert(probe1.durationSec >= 5.8, `Expected ~6s film, got ${probe1.durationSec}`);
     assert(probe1.hasAudio);
 

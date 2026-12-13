@@ -98,7 +98,7 @@ export function registerRenderTools(server: McpServer): void {
 
         const nextStepHint =
           args.mode === 'draft'
-            ? "Share studioUrl and filmstrip with the user to review this fast low-res draft. Once approved, ask the user: (1) whether they want final 1080p or 4K delivery (then call deliver with that resolution), and (2) whether to save this film's style as a reusable template via template_save."
+            ? "Inspect review.sheets and review.reportPath for every shot and flagged frame range. Share studioUrl and filmstrip with the user to review this fast low-res draft. Once approved, ask the user: (1) whether they want final 1080p or 4K delivery (then call deliver with that resolution), and (2) whether to save this film's style as a reusable template via template_save."
             : args.mode === 'final'
               ? "Final cut complete. Ask the user if they want to save this film's design theme (colors, fonts, Blender lookdev, voice, explaining style) as a reusable template via template_save for future videos in this series."
               : undefined;
@@ -113,6 +113,7 @@ export function registerRenderTools(server: McpServer): void {
             mp4Path: res.mp4Path,
             posterPath: res.posterPath,
             filmstripPaths: res.filmstripPaths,
+            review: res.review,
             studioUrl,
             cachedShots: res.cachedShots,
             renderedShots: res.renderedShots,
@@ -135,6 +136,7 @@ export function registerRenderTools(server: McpServer): void {
       inputSchema: z.object({
         slug: z.string(),
         cutHash: z.string().describe('Git commit hash of the approved cut'),
+        profile: z.enum(['web','prores','dnxhr']).default('web'),
         resolution: z.enum(['1080p', '4k']).describe('Required: ask the user whether they want final 1080p or 4k delivery before calling deliver'),
         outPath: z.string().optional().describe('Optional relative output path inside project/deliveries/'),
         allowSkipDraft: z
@@ -168,6 +170,7 @@ export function registerRenderTools(server: McpServer): void {
           projectDir: dir,
           cutHash: args.cutHash,
           resolution: args.resolution,
+          profile: args.profile,
           outPath: safeOut,
         });
         return okResult({

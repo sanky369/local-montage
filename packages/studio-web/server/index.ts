@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { StorySchema, TimelineSchema, newStory, planStory } from '@local-montage/shared';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -293,6 +295,42 @@ export async function startStudioServer(port = 4320, host = '127.0.0.1') {
         return;
       }
 
+      const sheet = p.match(/^\/api\/projects\/([\w-]+)\/cuts\/([a-f0-9]+)\/board\/(shots-\d+\.png)$/);
+      if (sheet && method === 'GET') {
+        const cut = resolveCutDirParam(sheet[1],sheet[2],res);
+        if (cut) streamFileWithRange(req,res,path.join(cut,'review',sheet[3]),'image/png');
+        return;
+      }
+      const board = p.match(/^\/api\/projects\/([\w-]+)\/cuts\/([a-f0-9]+)\/board$/);
+      if (board && (method === 'GET' || method === 'PUT')) {
+        const cut = resolveCutDirParam(board[1],board[2],res);
+        if (!cut) return;
+        const payload = method==='PUT' ? await readJsonBody(req) : null;
+        const dir = getProjectDir(board[1]);
+        const file = path.join(dir,'story.json');
+        const read = (name:string) => fs.existsSync(name) ? JSON.parse(fs.readFileSync(name,'utf8')) : null;
+        const timeline = TimelineSchema.parse(read(path.join(dir,'timeline.json')));
+        const current = StorySchema.parse(read(file) ?? newStory(timeline));
+        const revision = (story:unknown) => createHash('sha256').update(JSON.stringify([story,timeline])).digest('hex');
+        if (payload && payload.revision !== revision(current)) {
+          sendJson(res,409,{error:'Storyboard changed on disk. Reload before editing.'}); return;
+        }
+        const story = payload ? StorySchema.parse(payload.story) : current;
+        const {warnings} = planStory(timeline,story);
+        if (payload) {
+          for (const s of story.shots) {
+            const prev = current.shots.find(t=>t.id===s.id)!;
+            if (JSON.stringify(s.takes)!==JSON.stringify(prev.takes)) {
+              sendJson(res,400,{error:'Register source files in story.json first.'}); return;
+            }
+          }
+          fs.writeFileSync(file+'.tmp', JSON.stringify(story,null,2));
+          fs.renameSync(file+'.tmp',file);
+        }
+        sendJson(res,200,{story,revision:revision(story),warnings,
+          qa:read(path.join(cut,'review/review.json')), picks:read(path.join(cut,'picks.json'))??[]});
+        return;
+      }
       const cutsMatch = p.match(/^\/api\/projects\/([^/]+)\/cuts$/);
       if (method === 'GET' && cutsMatch) {
         const slug = assertSlugParam(cutsMatch[1], res);

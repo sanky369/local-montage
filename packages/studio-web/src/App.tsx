@@ -1,3 +1,4 @@
+import { Board } from './Board.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 interface ProjectConfig {
@@ -78,6 +79,7 @@ export default function App() {
   const [liveEvents, setLiveEvents] = useState<LiveEvent[]>([]);
   const [errorBanner, setErrorBanner] = useState<string>('');
 
+  const [point,setPoint] = useState<{x:number,y:number,time:number}>();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const diffARef = useRef<HTMLVideoElement | null>(null);
   const diffBRef = useRef<HTMLVideoElement | null>(null);
@@ -599,7 +601,12 @@ export default function App() {
                   onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   onEnded={() => setIsPlaying(false)}
-                  onClick={togglePlay}
+                  onClick={event=>{
+                    if (!event.shiftKey) return togglePlay();
+                    const rect=event.currentTarget.getBoundingClientRect();
+                    event.currentTarget.pause();
+                    setPoint({x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height,time:event.currentTarget.currentTime});
+                  }}
                 />
                 {(annotating || (!isPlaying && visibleNotes.length > 0)) && (
                   <canvas
@@ -742,6 +749,7 @@ export default function App() {
 
         <aside className="flex w-80 shrink-0 flex-col border-l border-zinc-800/80 bg-[#0d1017]">
           <div className="flex-1 overflow-y-auto border-b border-zinc-800/80 p-3 space-y-2.5">
+            {activeCut && <Board key={activeSlug+activeCut.hash} url={"/api/projects/"+activeSlug+"/cuts/"+activeCut.hash+"/board"} point={point} fps={fps} seek={seekTo}/>}
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 Frame Notes ({notes.filter((n) => n.status === 'open').length} open)

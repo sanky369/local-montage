@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   CutManifestSchema,
-  TimelineSchema,
+  TimelineSchema, StorySchema, planStory,
   type CutManifest,
   type Timeline,
 } from '@local-montage/shared';
@@ -148,6 +148,13 @@ export function computeTimelineLayout(timeline: Timeline): {
   };
 }
 
+export function freezeCut(projectDir: string, message: string): string {
+  ensureProjectGitRepo(projectDir);
+  git(projectDir, ['add', '-A']);
+  git(projectDir, ['commit', '--allow-empty', '-m', message]);
+  return git(projectDir, ['rev-parse', '--short=8', 'HEAD']);
+}
+
 export function commitCut(
   projectDir: string,
   input: {
@@ -158,6 +165,7 @@ export function commitCut(
     height: number;
     fps: number;
     renderedMp4Path: string;
+    frozenHash?: string;
     posterPath: string;
     filmstripPaths: string[];
     cachedShots: string[];
@@ -165,11 +173,7 @@ export function commitCut(
     stageTimingsMs: Record<string, number>;
   },
 ): CutManifest {
-  ensureProjectGitRepo(projectDir);
-  git(projectDir, ['add', '-A']);
-  git(projectDir, ['commit', '--allow-empty', '-m', input.message]);
-
-  const hash = git(projectDir, ['rev-parse', '--short=8', 'HEAD']);
+  const hash = input.frozenHash ? resolveCutHash(projectDir, input.frozenHash) : freezeCut(projectDir, input.message);
   const branch = getCurrentBranch(projectDir);
   const cutDir = getCutDir(projectDir, hash);
   fs.mkdirSync(cutDir, { recursive: true });
@@ -393,6 +397,10 @@ export function versionBlame(
     timelineRaw = fs.readFileSync(path.join(projectDir, 'timeline.json'), 'utf8');
   }
   const timeline = TimelineSchema.parse(JSON.parse(timelineRaw));
+  if (git(projectDir, ['ls-tree','--name-only',hash,'--','story.json'])) {
+    const story = StorySchema.parse(JSON.parse(git(projectDir, ['show',hash+':story.json'])));
+    timeline.tracks.video = planStory(timeline,story).video;
+  }
   const layout = computeTimelineLayout(timeline);
 
   const matches: Array<{

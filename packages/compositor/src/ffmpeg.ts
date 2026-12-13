@@ -428,6 +428,8 @@ export async function compileTimelineToMp4(opts: {
   fps: number;
   audioSampleRate: number;
   videos: ResolvedVideoInput[];
+  profile?: 'web' | 'prores' | 'dnxhr';
+  designSize?: { width: number; height: number };
   overlays: ResolvedOverlayInput[];
   audios: ResolvedAudioInput[];
   outPath: string;
@@ -531,13 +533,23 @@ export async function compileTimelineToMp4(opts: {
 
       const ovLabel = `ov${i}`;
       const alphaFilter = ov.opacity < 0.999 ? `,colorchannelmixer=aa=${ov.opacity.toFixed(3)}` : '';
-      const safeX = assertSafeOverlayExpr(ov.x, 'x');
-      const safeY = assertSafeOverlayExpr(ov.y, 'y');
+      // Evaluate offsets such as W-w-40 in the timeline's original pixel space.
+      const sx = opts.width / (opts.designSize?.width ?? opts.width);
+      const sy = opts.height / (opts.designSize?.height ?? opts.height);
+      const position = (value: number | string, axis: 'x' | 'y', scale: number) => {
+        const expr = assertSafeOverlayExpr(value, axis);
+        if (sx === 1 && sy === 1) return expr;
+        const design = expr.replace(/\b(W|w|main_w|overlay_w|H|h|main_h|overlay_h)\b/g,
+          name => '(' + name + '/' + (name.toLowerCase().endsWith('w') ? sx : sy) + ')');
+        return '(' + design + ')*' + scale;
+      };
+      const safeX = position(ov.x, 'x', sx);
+      const safeY = position(ov.y, 'y', sy);
 
       const ovScale =
         ov.fit === 'frame'
           ? `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease`
-          : `scale='min(iw,${opts.width})':'min(ih,${opts.height})':force_original_aspect_ratio=decrease`;
+          : `scale='max(1,min(iw*${sx},${opts.width}))':'max(1,min(ih*${sy},${opts.height}))':force_original_aspect_ratio=decrease`;
       filterParts.push(
         `[${inputIdx}:v]fps=${opts.fps},${ovScale},format=yuva420p${alphaFilter},setpts=PTS-STARTPTS+${ov.startSec.toFixed(4)}/TB[${ovLabel}]`,
       );
@@ -673,6 +685,9 @@ export async function compileTimelineToMp4(opts: {
         ? ['-c:v', 'h264_videotoolbox', '-q:v', '75']
         : ['-c:v', 'libx264', '-crf', crfOrCq, '-preset', 'fast'];
 
+  const master = opts.profile && opts.profile !== 'web';
+  const videoArgs = opts.profile==='prores' ? ['-c:v','prores_ks','-profile:v','3'] :
+    opts.profile==='dnxhr' ? ['-c:v','dnxhd','-profile:v','dnxhr_hqx'] : encArgs;
   const cmdArgs = [
     '-y',
     ...inputs,
@@ -682,9 +697,9 @@ export async function compileTimelineToMp4(opts: {
     currentVideoLabel,
     '-map',
     finalAudioLabel,
-    ...encArgs,
+    ...videoArgs,
     '-pix_fmt',
-    'yuv420p',
+    master ? 'yuv422p10le' : 'yuv420p',
     '-colorspace',
     'bt709',
     '-color_primaries',
@@ -693,10 +708,7 @@ export async function compileTimelineToMp4(opts: {
     'bt709',
     '-r',
     String(opts.fps),
-    '-c:a',
-    'aac',
-    '-b:a',
-    '192k',
+    ...(master ? ['-c:a','pcm_s24le'] : ['-c:a','aac','-b:a','192k']),
     '-t',
     totalDuration.toFixed(4),
     '-movflags',
@@ -710,6 +722,6 @@ export async function compileTimelineToMp4(opts: {
   return {
     outPath: opts.outPath,
     durationSec: probed.durationSec,
-    encoder,
+    encoder: videoArgs[1],
   };
 }

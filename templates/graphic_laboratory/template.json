@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "slug": "graphic_laboratory",
+  "name": "Graphic Laboratory",
+  "description": "Illustrated science explainers on warm paper. Ink diagrams open into layered 3D cutaways.",
+  "sourceProject": "ink_network",
+  "createdAt": "2026-12-13T17:00:20.538Z",
+  "updatedAt": "2026-12-13T17:00:20.538Z",
+  "format": {
+    "aspect": "16:9",
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "defaultEngine": "EEVEE_NEXT"
+  },
+  "visualRegister": "Graphic laboratory",
+  "palette": {
+    "background": "#f6f2e8",
+    "text": "#102745",
+    "primary": "#2146ad",
+    "secondary": "#e84924",
+    "accents": {
+      "rule": "#a7afa9",
+      "ceramic": "#ccd8e9"
+    }
+  },
+  "typography": {
+    "displayFont": "Arial Bold with Georgia Italic emphasis",
+    "bodyFont": "Arial Bold",
+    "monoFont": "Consolas Bold",
+    "captionStyle": "One centered takeaway beneath a fine rule."
+  },
+  "blenderStyle": {
+    "engine": "EEVEE_NEXT",
+    "lookdevNotes": "Orthographic scale 16, Standard transform, emissive ink and softly lit ceramic forms. Preserve positions as diagrams unfold. evidence.json supplies sample data for grid(), replace for each episode keeping the example key.",
+    "sharedModules": [
+      "assets/lab.py"
+    ]
+  },
+  "overlayStyle": {
+    "engine": "none",
+    "animationFeel": "Ease drawn strokes and callouts to spoken cues.",
+    "layoutNotes": "Blender text, numbered figures upper right, vermilion italic accents."
+  },
+  "voiceAndAudio": {
+    "provider": "elevenlabs",
+    "voiceName": "George",
+    "voiceId": "JBFqnCBsd6RMkjVDRZzb",
+    "deliveryNotes": "Warm British storyteller, conversational and measured.",
+    "musicStyle": "Continuous quiet plucked score with soft contact sounds.",
+    "duckUnderVoice": true
+  },
+  "presentationStyle": {
+    "scriptingStyle": "Follow one concrete example through each operation. Compute displayed results or label illustrative values.",
+    "pacingNotes": "One idea per figure, about 10 to 12 seconds each.",
+    "openingHookPattern": "Start with a familiar object and a question.",
+    "closingPattern": "Test a fresh example and ask what the result establishes."
+  },
+  "files": [
+    {
+      "templatePath": "assets/lab.py",
+      "projectPath": "assets/lab.py",
+      "kind": "asset"
+    },
+    {
+      "templatePath": "assets/evidence.json",
+      "projectPath": "assets/evidence.json",
+      "kind": "asset"
+    },
+    {
+      "templatePath": "reference/PLAN.md",
+      "projectPath": "PLAN.md",
+      "kind": "plan_reference"
+    },
+    {
+      "templatePath": "reference/assets/s07_layers.py",
+      "projectPath": "assets/s07_layers.py",
+      "kind": "shot_reference"
+    },
+    {
+      "templatePath": "reference/assets/s05_sum.py",
+      "projectPath": "assets/s05_sum.py",
+      "kind": "shot_reference"
+    },
+    {
+      "templatePath": "reference/narration.txt",
+      "projectPath": "narration.txt",
+      "kind": "other"
+    }
+  ],
+  "previewImage": "preview.png"
+}

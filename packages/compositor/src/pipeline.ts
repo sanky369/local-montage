@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  TimelineSchema,
+  TimelineSchema, StorySchema, planStory,
   type CutManifest,
   type LiveRenderEvent,
   type RenderMode,
@@ -11,6 +11,7 @@ import {
   type Timeline,
 } from '@local-montage/shared';
 import { resolveAudioCueFile } from './audio.js';
+import { reviewDraft, type DraftReview } from './review.js';
 import { renderManim } from './manim.js';
 import { BlenderClient, sharedBlenderClient } from './blender-client.js';
 import {
@@ -31,7 +32,7 @@ import {
 } from './ffmpeg.js';
 import { hfRender, hfRenderTexture } from './hyperframes.js';
 import {
-  commitCut,
+  commitCut, computeTimelineLayout,
   createCutWorktree,
   ensureProjectGitRepo,
   removeCutWorktree,
@@ -77,6 +78,7 @@ export interface RunCutOptions {
   blenderClient?: BlenderClient;
   commit?: boolean;
   outputOverride?: string;
+  profile?: 'web' | 'prores' | 'dnxhr';
   cacheDirRoot?: string;
   audioCacheRoot?: string;
   hfResolutionOverride?: string;
@@ -85,6 +87,7 @@ export interface RunCutOptions {
 
 export interface RunCutResult {
   manifest: CutManifest | null;
+  review?: DraftReview | { error: string };
   mp4Path: string;
   posterPath: string;
   filmstripPaths: string[];
@@ -178,6 +181,40 @@ async function renderTextureAsset(
   return absOut;
 }
 
+export function draftSize(width: number, height: number) {
+  const scale = Math.min(1, 640 / Math.max(width, height));
+  const even = (n: number) => Math.max(2, 2 * Math.round(n * scale / 2));
+  return { width: even(width), height: even(height) };
+}
+
+async function preflight(projectDir: string, timeline: Timeline) {
+  const { video, overlays, audio } = timeline.tracks;
+  if (!video.length) throw new Error('Cannot compile timeline with zero video clips');
+  const generated = new Set(timeline.textures.map(t => path.resolve(projectDir, t.outputPath)));
+  const errors: string[] = [];
+  const checked = new Set<string>();
+  for (const input of [...video, ...overlays, ...timeline.textures, ...audio, ...timeline.cues]) {
+    if ('dependsOnShotId' in input && input.dependsOnShotId) {
+      if (!video.some(v => v.id === input.dependsOnShotId)) errors.push(input.id + ': unknown shot ' + input.dependsOnShotId);
+      continue;
+    }
+    const src = 'sourcePath' in input ? input.sourcePath : input.filePath;
+    if (!src) continue;
+    const file = path.resolve(projectDir, src);
+    if (generated.has(file) && 'sourcePath' in input) continue;
+    try {
+      if (!fs.existsSync(file)) throw new Error('file not found: ' + src);
+      if ('filePath' in input && !checked.has(file)) {
+        if (!(await probeMedia(file)).hasAudio) throw new Error('no audio stream');
+        checked.add(file);
+      }
+    } catch (e) {
+      errors.push(input.id + ' (' + src + '): ' + String(e));
+    }
+  }
+  if (errors.length) throw new Error('Preflight failed:\n' + errors.join('\n'));
+}
+
 function topologicalOrderClips(timeline: Timeline): Timeline['tracks']['video'] {
   const clips = timeline.tracks.video;
   const clipById = new Map(clips.map((c) => [c.id, c]));
@@ -189,7 +226,7 @@ function topologicalOrderClips(timeline: Timeline): Timeline['tracks']['video'] 
     const dset = new Set<string>();
     for (const tRef of c.textureDeps || []) {
       const tex = texById.get(tRef) || texByOutput.get(tRef.replace(/\\/g, '/'));
-      if (tex?.dependsOnShotId && clipById.has(tex.dependsOnShotId) && tex.dependsOnShotId !== c.id) {
+      if (tex?.dependsOnShotId && clipById.has(tex.dependsOnShotId)) {
         dset.add(tex.dependsOnShotId);
       }
     }
@@ -219,7 +256,7 @@ function topologicalOrderClips(timeline: Timeline): Timeline['tracks']['video'] 
   return ordered;
 }
 
-async function renderOrFetchShot(opts: {
+export async function renderOrFetchShot(opts: {
   projectDir: string;
   cacheRoot: string;
   timeline: Timeline;
@@ -241,6 +278,7 @@ async function renderOrFetchShot(opts: {
   }
 
   const transparent = Boolean(clip.transparent);
+  const samples = mode === 'draft' && clip.type === 'blender' ? Math.min(16, clip.samples ?? 16) : clip.samples;
   const { hash, dependencyFiles } = await computeShotCacheKey({
     shotId: clip.id,
     projectDir,
@@ -250,7 +288,7 @@ async function renderOrFetchShot(opts: {
     fps,
     mode,
     engine: clip.type === 'manim' ? `MANIM:${clip.scene ?? ''}` : clip.engine || timeline.project.defaultEngine,
-    samples: clip.samples,
+    samples,
     plainSource: clip.type === 'manim',
     inSec: clip.inSec,
     outSec: clip.outSec,
@@ -258,6 +296,7 @@ async function renderOrFetchShot(opts: {
     transparent,
     explicitDeps: clip.deps,
     textureDeps: clip.textureDeps,
+    textures: timeline.textures,
     blenderClient: clip.type === 'blender' ? blender : undefined,
   });
 
@@ -287,6 +326,7 @@ async function renderOrFetchShot(opts: {
   const finalPath = path.join(cacheDir, `${hash}${ext}`);
   const tempPath = path.join(cacheDir, `.tmp_${hash}_${Date.now()}${ext}`);
 
+  const seqDir = path.join(cacheRoot, '.montage', 'tmp', 'frames', hash);
   try {
     if (clip.type === 'manim') {
       await renderManim(absSrc, {
@@ -316,39 +356,39 @@ async function renderOrFetchShot(opts: {
       const totalFrames = Math.max(1, Math.round(clip.durationSec * fps));
       const frameStart = clip.inSec !== undefined ? Math.max(1, Math.round(clip.inSec * fps) + 1) : 1;
       const frameEnd = frameStart + totalFrames - 1;
-      const seqDir = path.join(projectDir, '.montage', 'tmp', `seq_${hash}_${Date.now()}`);
-      fs.rmSync(seqDir, { recursive: true, force: true });
       fs.mkdirSync(seqDir, { recursive: true });
 
-      try {
-        await blender.render({
-          scriptPath: absSrc,
-          shotId: clip.id,
-          projectDir,
-          clean: true,
-          frameStart,
-          frameEnd,
-          quality: mode,
-          engine: clip.engine || timeline.project.defaultEngine,
-          width,
-          height,
-          fps,
-          samples: clip.samples,
-          outputDir: seqDir,
-          format: 'png_sequence',
-          transparent,
-        });
+      const rendered = await blender.render({
+        scriptPath: absSrc,
+        shotId: clip.id,
+        projectDir,
+        clean: true,
+        frameStart,
+        frameEnd,
+        quality: mode,
+        engine: clip.engine || timeline.project.defaultEngine,
+        width,
+        height,
+        fps,
+        samples,
+        outputDir: seqDir,
+        resume: true,
+        format: 'png_sequence',
+        transparent,
+      });
 
-        await pngSequenceToVideo({
-          frameDir: seqDir,
-          fps,
-          outPath: tempPath,
-          transparent,
-          startNumber: frameStart,
-        });
-      } finally {
-        fs.rmSync(seqDir, { recursive: true, force: true });
+      if (rendered.frame_count !== undefined && rendered.frame_count !== totalFrames) {
+        throw Error('Incomplete Blender sequence for '+clip.id+': '+rendered.frame_count+' of '+totalFrames);
       }
+      await pngSequenceToVideo({
+        frameDir: seqDir,
+        fps,
+        outPath: tempPath,
+        transparent,
+        startNumber: frameStart,
+      });
+      const boxes = path.join(seqDir,'picks.json');
+      if(fs.existsSync(boxes)) fs.copyFileSync(boxes,finalPath+'.picks.json');
     }
 
     const elapsedMs = Date.now() - t0;
@@ -360,6 +400,7 @@ async function renderOrFetchShot(opts: {
       elapsedMs,
       dependencyFiles,
     });
+    if (clip.type === 'blender') fs.rmSync(seqDir, { recursive: true, force: true });
 
     emitLiveEvent(projectDir, {
       type: 'shot_render_done',
@@ -393,6 +434,11 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     throw new Error(`timeline.json not found in ${projectDir}`);
   }
   const timeline = TimelineSchema.parse(JSON.parse(fs.readFileSync(timelinePath, 'utf8')));
+  const board = path.join(projectDir,'story.json');
+  if (fs.existsSync(board)) {
+    const story = StorySchema.parse(JSON.parse(fs.readFileSync(board,'utf8')));
+    timeline.tracks.video = planStory(timeline,story).video;
+  }
   const stageTimingsMs: Record<string, number> = {};
   const totalSteps = timeline.tracks.video.length + timeline.tracks.overlays.length + 2;
   let completedSteps = 0;
@@ -412,6 +458,10 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     const cachedShots: string[] = [];
     const renderedShots: string[] = [];
     const shotOutputs = new Map<string, string>();
+
+    const orderedClips = topologicalOrderClips(timeline);
+    await preflight(projectDir, timeline);
+    stageTimingsMs.preflight_ms = Date.now() - totalStart;
 
     // 1. Pre-render standalone textures (cached)
     const texStart = Date.now();
@@ -437,15 +487,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
 
     // 2. Render video shots in topological dependency order
     const shotsStart = Date.now();
-    const orderedClips = topologicalOrderClips(timeline);
-
     for (const clip of orderedClips) {
-      for (const dtex of dependentTextures) {
-        if (dtex.dependsOnShotId && shotOutputs.has(dtex.dependsOnShotId)) {
-          await renderTextureAsset(projectDir, cacheRoot, dtex, timeline.project.fps, shotOutputs);
-        }
-      }
-
       const res = await renderOrFetchShot({
         projectDir,
         cacheRoot,
@@ -456,6 +498,11 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
         hfResolutionOverride: opts.hfResolutionOverride,
       });
       shotOutputs.set(clip.id, res.filePath);
+      for (const tex of dependentTextures) {
+        if (tex.dependsOnShotId === clip.id) {
+          await renderTextureAsset(projectDir, cacheRoot, tex, timeline.project.fps, shotOutputs);
+        }
+      }
       if (res.cacheHit) cachedShots.push(clip.id);
       else renderedShots.push(clip.id);
       stageTimingsMs[`shot_${clip.id}_ms`] = res.elapsedMs;
@@ -582,9 +629,12 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       fit: ov.fit ?? (ov.type === 'hyperframes' || ov.type === 'manim' ? 'frame' : 'native'),
     }));
 
+    const size = mode === 'draft' ? draftSize(timeline.project.width, timeline.project.height) : timeline.project;
     const compiled = await compileTimelineToMp4({
-      width: timeline.project.width,
-      height: timeline.project.height,
+      designSize: timeline.project,
+      profile: opts.profile,
+      width: size.width,
+      height: size.height,
       fps: timeline.project.fps,
       audioSampleRate: timeline.project.audioSampleRate,
       videos: videosInOrder,
@@ -619,8 +669,8 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
         message: opts.message || `${mode}: render cut`,
         mode,
         durationSec: compiled.durationSec,
-        width: timeline.project.width,
-        height: timeline.project.height,
+        width: size.width,
+        height: size.height,
         fps: timeline.project.fps,
         renderedMp4Path: rawMp4,
         posterPath,
@@ -635,6 +685,26 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       fs.rmSync(tmpOutDir, { recursive: true, force: true });
     }
 
+    let review: RunCutResult['review'];
+    if (mode === 'draft') {
+      const start = Date.now();
+      try {
+        const picks = computeTimelineLayout(timeline).videoIntervals.flatMap((interval, i) => {
+          const file = shotOutputs.get(interval.clipId)! + '.picks.json';
+          const clip = timeline.tracks.video[i];
+          if (clip.type !== 'blender' || !fs.existsSync(file)) return [];
+          const first = 1 + Math.round((clip.inSec ?? 0) * timeline.project.fps);
+          return [{ ...interval, first, boxes: JSON.parse(fs.readFileSync(file, 'utf8')) }];
+        });
+        if (picks.length) fs.writeFileSync(path.join(path.dirname(finalMp4), 'picks.json'), JSON.stringify(picks));
+        review = await reviewDraft(finalMp4, timeline);
+      } catch (e) {
+        review = {error:String(e)};
+      }
+      stageTimingsMs.review_ms = Date.now() - start;
+      stageTimingsMs.total_ms = Date.now() - totalStart;
+    }
+
     emitLiveEvent(projectDir, {
       type: 'cut_done',
       projectSlug: timeline.project.slug,
@@ -646,6 +716,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     return {
       manifest,
       mp4Path: finalMp4,
+      review,
       posterPath: finalPoster,
       filmstripPaths: finalFilmstrip,
       durationSec: compiled.durationSec,
@@ -697,6 +768,8 @@ export async function deliverCut(opts: {
   projectDir: string;
   cutHash: string;
   resolution?: '1080p' | '4k';
+  profile?: 'web' | 'prores' | 'dnxhr';
+  onProgress?: RunCutOptions['onProgress'];
   outPath?: string;
   blenderClient?: BlenderClient;
 }): Promise<{
@@ -722,21 +795,30 @@ export async function deliverCut(opts: {
 
     const deliveriesDir = path.join(projectDir, 'deliveries');
     fs.mkdirSync(deliveriesDir, { recursive: true });
+    const ext = opts.profile && opts.profile!=='web' ? '_'+opts.profile+'.mov' : '.mp4';
+    if (opts.outPath && ext!=='.mp4' && !opts.outPath.toLowerCase().endsWith('.mov')) throw Error('Master profiles require .mov');
     const finalOut = opts.outPath
       ? path.resolve(opts.outPath)
-      : path.join(deliveriesDir, `${tl.project.slug}_${resolvedHash}_${resPreset}.mp4`);
+      : path.join(deliveriesDir, `${tl.project.slug}_${resolvedHash}_${resPreset}${ext}`);
 
     const res = await runCut({
       projectDir: worktreeDir,
       mode: 'final',
       commit: false,
       outputOverride: finalOut,
+      profile: opts.profile,
+      onProgress: opts.onProgress,
       cacheDirRoot: projectDir,
       audioCacheRoot: projectDir,
       hfResolutionOverride: hfResPreset,
       blenderClient: opts.blenderClient,
     });
     const probe = await probeMedia(res.mp4Path);
+    if (probe.width !== target.width || probe.height !== target.height || Math.abs(probe.fps - tl.project.fps) > .01 ||
+        Math.abs(probe.durationSec - computeTimelineLayout(tl).totalDurationSec) > Math.max(.15, 2 / tl.project.fps) ||
+        ((tl.tracks.audio.length || tl.cues.length) && !probe.hasAudio)) {
+      throw new Error('Delivery validation failed: ' + JSON.stringify(probe));
+    }
     return {
       outPath: res.mp4Path,
       probe,

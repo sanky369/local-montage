@@ -197,6 +197,9 @@ class WorkerState:
             scene.render.fps = int(fps)
         scene.frame_set(int((params or {}).get("frame", scene.frame_start)))
         bpy.context.view_layer.update()
+        if self.current_project_dir:
+            from helpers import story
+            story.apply(self.current_project_dir, shot_id, filename)
         self.current_shot_id = shot_id or filename
 
         return {
@@ -309,6 +312,7 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
                 project_dir=body.get("project_dir"),
                 clean=bool(body.get("clean", False)),
                 params=body.get("params"),
+                width=body.get("width"), height=body.get("height"), fps=body.get("fps"),
             )
         scene = bpy.context.scene
         prof = apply_render_profile(
@@ -355,6 +359,7 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
                 project_dir=body.get("project_dir"),
                 clean=bool(body.get("clean", False)),
                 params=body.get("params"),
+                width=body.get("width"), height=body.get("height"), fps=body.get("fps"),
             )
         scene = bpy.context.scene
         prof = apply_render_profile(
@@ -402,7 +407,15 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
         if body.get("transparent"):
             scene.render.film_transparent = True
         scene.render.filepath = os.path.join(out_dir, "frame_")
-        bpy.ops.render.render(animation=True)
+        # Only the compositor's content-addressed frame cache opts into resume.
+        if body.get("resume"):
+            from checkpoints import discard_partial
+            discard_partial(out_dir, frame_start, frame_end, prof["width"], prof["height"])
+            scene.render.use_overwrite = False
+            scene.render.use_placeholder = False
+        from helpers.picking import track
+        with track(scene, out_dir):
+            bpy.ops.render.render(animation=True)
         frames = [
             os.path.join(out_dir, f"frame_{f:04d}.png")
             for f in range(frame_start, frame_end + 1)

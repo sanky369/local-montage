@@ -23,6 +23,7 @@ export interface ShotCacheKeyInput {
   transparent?: boolean;
   explicitDeps?: string[];
   textureDeps?: string[];
+  textures?: readonly { id: string; outputPath: string }[];
   blenderClient?: BlenderClient;
   /** Trace imports with the local scanner only (no Blender worker, no helper files): used for Manim scenes */
   plainSource?: boolean;
@@ -52,7 +53,7 @@ function hashFileInto(hasher: crypto.Hash, absPath: string, label: string): void
 function getWorkerHelperFiles(): string[] {
   const workerRoot = path.join(REPO_ROOT, 'packages', 'blender-worker');
   const out: string[] = [];
-  for (const rel of ['gpu_setup.py', 'helpers']) {
+  for (const rel of ['gpu_setup.py', 'worker.py', 'checkpoints.py', 'helpers']) {
     const full = path.join(workerRoot, rel);
     if (!fs.existsSync(full)) continue;
     const st = fs.statSync(full);
@@ -185,6 +186,11 @@ export async function computeShotCacheKey(
   hasher.update(JSON.stringify(meta) + '\n');
 
   const deps: string[] = [absSource];
+  const board = path.join(input.projectDir, 'story.json');
+  if (input.blenderClient && fs.existsSync(board)) {
+    const shot = JSON.parse(fs.readFileSync(board,'utf8')).shots.find((s: {id:string})=>s.id===input.shotId);
+    if (shot) hasher.update(JSON.stringify([shot.entities,shot.camera,shot.beats]));
+  }
   if (input.plainSource && absSource.endsWith('.py') && fs.existsSync(absSource)) {
     // Manim scene: track the project's own assets/*.py imports and literal file references,
     // but not the Blender worker helpers (a Manim scene never imports them)
@@ -207,6 +213,11 @@ export async function computeShotCacheKey(
     deps.push(path.isAbsolute(d) ? d : path.resolve(input.projectDir, d));
   }
   for (const t of input.textureDeps || []) {
+    const texture = input.textures?.find(tex => tex.id === t);
+    if (texture) {
+      deps.push(path.resolve(input.projectDir, texture.outputPath));
+      continue;
+    }
     const direct = path.isAbsolute(t) ? t : path.resolve(input.projectDir, t);
     const inTextures = path.resolve(input.projectDir, 'assets', 'textures', t);
     deps.push(fs.existsSync(direct) ? direct : inTextures);

@@ -191,8 +191,13 @@ async function main() {
     });
     const probe1 = await probeMedia(cut1.mp4Path);
     console.log('Cut 1 probe:', probe1, 'rendered:', cut1.renderedShots, 'cached:', cut1.cachedShots);
-    assert.equal(probe1.width, 1920);
-    assert.equal(probe1.height, 1080);
+    assert.equal(probe1.width, 640);
+    assert.equal(probe1.height, 360);
+    assert.equal(cut1.manifest?.width, probe1.width);
+    assert.equal(cut1.manifest?.height, probe1.height);
+    assert(cut1.review && 'reportPath' in cut1.review, JSON.stringify(cut1.review));
+    assert(fs.existsSync(cut1.review.sheets[0]));
+    assert.equal(JSON.parse(fs.readFileSync(cut1.review.reportPath, 'utf8')).decodedFrames, 72);
     assert(probe1.durationSec >= 2.8, `Expected >=2.8s, got ${probe1.durationSec}`);
     assert(probe1.hasAudio, 'Expected audio track in compiled MP4');
     assert(cut1.renderedShots.includes('s01_hero'));

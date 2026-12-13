@@ -127,6 +127,7 @@ def apply_render_profile(
     scene.render.engine = resolved_engine
 
     if prof == "draft":
+        samples = min(int(samples), 16) if samples is not None else 16
         draft_w, draft_h = _fit_even_dimensions(base_w, base_h, 640)
         scene.render.resolution_x = draft_w
         scene.render.resolution_y = draft_h
@@ -141,8 +142,6 @@ def apply_render_profile(
         gpu_backend, gpu_devices = configure_cycles_gpu(scene)
         if samples is not None:
             scene.cycles.samples = int(samples)
-        elif prof == "draft":
-            scene.cycles.samples = 16
         elif scene.cycles.samples in (4096, 128):
             # Only apply default final samples if script kept Blender factory defaults
             scene.cycles.samples = 64
@@ -155,8 +154,6 @@ def apply_render_profile(
         if hasattr(eevee, "taa_render_samples"):
             if samples is not None:
                 eevee.taa_render_samples = int(samples)
-            elif prof == "draft":
-                eevee.taa_render_samples = 16
             elif eevee.taa_render_samples == 64:
                 eevee.taa_render_samples = 64
         if hasattr(eevee, "use_raytracing"):
