@@ -28,6 +28,7 @@ jobs:
       - run: git config --global user.name "Montage fixture"
       - run: git config --global user.email "fixture@example.invalid"
       - run: python scripts/verify-worker.py
+      - run: npm run verify:edit
       - run: npm run verify:variant
       - run: npm run verify:quality
       - run: npm run verify:linked

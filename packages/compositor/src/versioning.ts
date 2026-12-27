@@ -21,6 +21,18 @@ export function validateGitRef(ref: string): string {
   return trimmed;
 }
 
+/** Files a cut generates itself. They follow from other inputs, so they are not a change of their own. */
+function withoutGenerated(projectDir: string, files: string[]): string[] {
+  let outputs: string[] = [];
+  try {
+    const timeline = TimelineSchema.parse(JSON.parse(fs.readFileSync(path.join(projectDir, 'timeline.json'), 'utf8')));
+    outputs = timeline.textures.map((t) => path.posix.normalize(t.outputPath.replace(/\\/g, '/')));
+  } catch {
+    // An unreadable timeline names no outputs, so every change counts.
+  }
+  return files.filter((f) => !outputs.some((o) => f === o || f.startsWith(o + '/')));
+}
+
 function git(projectDir: string, args: string[]): string {
   return execFileSync('git', args, {
     cwd: projectDir,
@@ -293,7 +305,8 @@ export function changedPathsSinceCut(projectDir: string, cutHash: string): strin
   const scope = ['--', '.', ':(exclude).montage'];
   const tracked = git(projectDir, ['diff', '--name-only', resolved, ...scope]);
   const untracked = git(projectDir, ['ls-files', '--others', '--exclude-standard', ...scope]);
-  return [...new Set([...tracked.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean))];
+  const files = [...new Set([...tracked.split(/\r?\n/), ...untracked.split(/\r?\n/)].filter(Boolean))];
+  return withoutGenerated(projectDir, files);
 }
 
 export function versionBranch(projectDir: string, branchName: string, create = true): { branch: string; created: boolean } {
@@ -481,6 +494,7 @@ export function removeCutWorktree(projectDir: string, worktreeDir: string): void
 }
 
 export function assertSamePictureInputs(dir:string,a:string,b:string){
-  const changes=git(dir,['diff','--name-only',validateGitRef(a),validateGitRef(b),'--','.',':(exclude).montage']);
+  const files=git(dir,['diff','--name-only',validateGitRef(a),validateGitRef(b),'--','.',':(exclude).montage']);
+  const changes=withoutGenerated(dir,files.split(/\r?\n/).filter(Boolean)).join('\n');
   if(changes)throw Error('Inputs changed during final submission. Review a new draft: '+changes);
 }

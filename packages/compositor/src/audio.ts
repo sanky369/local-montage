@@ -18,19 +18,54 @@ export interface TranscriptWord {
   end: number;
 }
 
+/** Scripts written without spaces between words. */
+const UNSPACED=/[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}]/u;
+
+/** Split one unspaced run into words. Closing punctuation stays with the word before it, opening with the one after. */
+function segmentRun(chars:string[]):string[][]{
+  const text=chars.join('');
+  const locale=/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(text)?'ja':undefined;
+  const starts=new Set<number>();
+  let opening=false;
+  for(const {segment,index,isWordLike} of new Intl.Segmenter(locale,{granularity:'word'}).segment(text)){
+    const opens=/^[\p{Ps}\p{Pi}]/u.test(segment);
+    if(!index||((isWordLike||opens)&&!opening))starts.add(index);
+    opening=opens||(opening&&!isWordLike);
+  }
+  const words:string[][]=[];
+  let offset=0;
+  for(const char of chars){
+    if(starts.has(offset))words.push([]);
+    words.at(-1)!.push(char);
+    offset+=char.length;
+  }
+  return words;
+}
+
 export function alignmentWords(alignment:{characters:string[];character_start_times_seconds:number[];character_end_times_seconds:number[]}):TranscriptWord[]{
   const {characters,character_start_times_seconds:starts,character_end_times_seconds:ends}=alignment;
   if(!characters.length||characters.length!==starts.length||starts.length!==ends.length)throw Error('Invalid character alignment');
-  const words:TranscriptWord[]=[];
-  let current:TranscriptWord|undefined;
+  const runs:{from:number;chars:string[]}[]=[];
+  let current:{from:number;chars:string[]}|undefined;
   characters.forEach((char,i)=>{
     if(!Number.isFinite(starts[i])||!Number.isFinite(ends[i])||starts[i]<0||ends[i]<starts[i])throw Error('Invalid character timing');
     if(!char.trim()){current=undefined;return;}
-    if(!current){current={word:'',start:starts[i],end:ends[i]};words.push(current);}
-    current.word+=char;
-    current.end=ends[i];
+    if(!current){current={from:i,chars:[]};runs.push(current);}
+    current.chars.push(char);
   });
-  return words;
+  return runs.flatMap(({from,chars})=>{
+    const words:TranscriptWord[]=[];
+    let i=from;
+    for(const part of UNSPACED.test(chars.join(''))?segmentRun(chars):[chars]){
+      const word={word:part.join(''),start:starts[i],end:ends[i+part.length-1]};
+      const last=words.at(-1);
+      // A part spoken in no measurable time cannot be an anchor of its own.
+      if(last&&word.end<=word.start){last.word+=word.word;last.end=Math.max(last.end,word.end);}
+      else words.push(word);
+      i+=part.length;
+    }
+    return words;
+  });
 }
 
 export interface TranscriptionResult {

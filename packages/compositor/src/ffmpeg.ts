@@ -400,6 +400,79 @@ export interface ResolvedOverlayInput {
   opacity: number;
   /** 'frame': scale to fill the timeline frame (full-frame graphics). 'native' (default): keep own size, only shrink if larger. */
   fit?: 'frame' | 'native';
+  /** Keep the last frame up to durationSec when the file is shorter. Otherwise the overlay ends with its file. */
+  hold?: boolean;
+}
+
+/** Scale and position of an overlay. Shared by the final composite and the review matte. */
+function placeOverlay(ov: ResolvedOverlayInput, opts: { width: number; height: number; designSize?: { width: number; height: number } }) {
+  // Evaluate offsets such as W-w-40 in the timeline's original pixel space.
+  const sx = opts.width / (opts.designSize?.width ?? opts.width);
+  const sy = opts.height / (opts.designSize?.height ?? opts.height);
+  const position = (value: number | string, axis: 'x' | 'y', scale: number) => {
+    const expr = assertSafeOverlayExpr(value, axis);
+    if (sx === 1 && sy === 1) return expr;
+    const design = expr.replace(/\b(W|w|main_w|overlay_w|H|h|main_h|overlay_h)\b/g,
+      name => '(' + name + '/' + (name.toLowerCase().endsWith('w') ? sx : sy) + ')');
+    return '(' + design + ')*' + scale;
+  };
+  return {
+    x: position(ov.x, 'x', sx),
+    y: position(ov.y, 'y', sy),
+    scale:
+      ov.fit === 'frame'
+        ? `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease`
+        : `scale='max(1,min(iw*${sx},${opts.width}))':'max(1,min(ih*${sy},${opts.height}))':force_original_aspect_ratio=decrease`,
+    alpha: ov.opacity < 0.999 ? `,colorchannelmixer=aa=${ov.opacity.toFixed(3)}` : '',
+  };
+}
+
+/** Coverage of all overlays at one moment, one byte per pixel: 255 hides the picture, 0 shows it. */
+export async function overlayMatte(opts: {
+  overlays: ResolvedOverlayInput[];
+  width: number;
+  height: number;
+  designSize?: { width: number; height: number };
+  sec: number;
+  tempPath: string;
+}): Promise<Buffer | null> {
+  const { width, height, sec } = opts;
+  const inputs: string[] = [];
+  const parts: string[] = [];
+  let count = 0;
+  for (const ov of opts.overlays) {
+    let at = sec - ov.startSec;
+    if (at < 0 || at >= ov.durationSec) continue;
+    if (ov.type === 'video') {
+      const { durationSec, fps } = await probeMedia(ov.filePath);
+      const last = Math.max(0, durationSec - 1.5 / (fps || 30));
+      if (at > last && !ov.hold) continue;
+      at = Math.min(at, last);
+      if (path.extname(ov.filePath).toLowerCase() === '.webm') inputs.push('-c:v', 'libvpx-vp9');
+      inputs.push('-ss', at.toFixed(4));
+    }
+    inputs.push('-i', ov.filePath);
+    const { x, y, scale, alpha } = placeOverlay(ov, opts);
+    parts.push(`[${count}:v]${scale},format=gbrap${alpha},setpts=0,split[a${count}][b${count}]`);
+    // The same overlay over black and over white: where both agree, it is opaque.
+    for (const plate of ['a', 'b'])
+      parts.push(`[${plate}p${count}][${plate}${count}]overlay=format=gbrp:x=${x}:y=${y}[${plate}p${count + 1}]`);
+    count++;
+  }
+  if (!count) return null;
+  const plate = (color: string, name: string) => `color=${color}:s=${width}x${height}:d=1:r=1,format=gbrp,setpts=0[${name}p0]`;
+  try {
+    await runFfmpeg([
+      '-y', '-v', 'error', ...inputs, '-filter_complex',
+      [plate('black', 'a'), plate('white', 'b'), ...parts, `[ap${count}][bp${count}]vstack,format=rgb24[out]`].join(';'),
+      '-map', '[out]', '-frames:v', '1', '-f', 'rawvideo', opts.tempPath,
+    ]);
+    const rgb = fs.readFileSync(opts.tempPath);
+    const size = width * height;
+    return Buffer.from(Uint8Array.from({ length: size }, (_, i) => 255 - Math.max(0, rgb[3 * (size + i) + 1] - rgb[3 * i + 1])));
+  } finally {
+    fs.rmSync(opts.tempPath, { force: true });
+  }
 }
 
 export interface ResolvedAudioInput {
@@ -543,26 +616,12 @@ export async function compileTimelineToMp4(opts: {
       }
 
       const ovLabel = `ov${i}`;
-      const alphaFilter = ov.opacity < 0.999 ? `,colorchannelmixer=aa=${ov.opacity.toFixed(3)}` : '';
-      // Evaluate offsets such as W-w-40 in the timeline's original pixel space.
-      const sx = opts.width / (opts.designSize?.width ?? opts.width);
-      const sy = opts.height / (opts.designSize?.height ?? opts.height);
-      const position = (value: number | string, axis: 'x' | 'y', scale: number) => {
-        const expr = assertSafeOverlayExpr(value, axis);
-        if (sx === 1 && sy === 1) return expr;
-        const design = expr.replace(/\b(W|w|main_w|overlay_w|H|h|main_h|overlay_h)\b/g,
-          name => '(' + name + '/' + (name.toLowerCase().endsWith('w') ? sx : sy) + ')');
-        return '(' + design + ')*' + scale;
-      };
-      const safeX = position(ov.x, 'x', sx);
-      const safeY = position(ov.y, 'y', sy);
-
-      const ovScale =
-        ov.fit === 'frame'
-          ? `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease`
-          : `scale='max(1,min(iw*${sx},${opts.width}))':'max(1,min(ih*${sy},${opts.height}))':force_original_aspect_ratio=decrease`;
+      const { x: safeX, y: safeY, scale: ovScale, alpha: alphaFilter } = placeOverlay(ov, opts);
+      const hold = ov.hold && ov.type === 'video'
+        ? `,tpad=stop_mode=clone:stop_duration=${ov.durationSec.toFixed(4)},trim=duration=${ov.durationSec.toFixed(4)}`
+        : '';
       filterParts.push(
-        `[${inputIdx}:v]fps=${opts.fps},${ovScale},format=${alphaFormat}${alphaFilter},setpts=PTS-STARTPTS+${ov.startSec.toFixed(4)}/TB[${ovLabel}]`,
+        `[${inputIdx}:v]fps=${opts.fps}${hold},${ovScale},format=${alphaFormat}${alphaFilter},setpts=PTS-STARTPTS+${ov.startSec.toFixed(4)}/TB[${ovLabel}]`,
       );
 
       const nextMain = `[vov${i}]`;

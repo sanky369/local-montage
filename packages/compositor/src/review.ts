@@ -4,6 +4,7 @@ import path from 'node:path';
 import { buildAugmentedEnv, resolveFfmpegBin, type Timeline } from '@local-montage/shared';
 import { runFfmpeg } from './ffmpeg.js';
 import { computeTimelineLayout } from './versioning.js';
+import { findLabelClash, type LabelOverlays } from './label-contrast.js';
 
 export type DraftReview = { reportPath: string; sheets: string[]; findingCount: number };
 type Finding = {
@@ -14,7 +15,11 @@ type Finding = {
 };
 
 // One decode, independent of shot count. Keep only the previous thumbnail and review samples.
-export async function reviewDraft(mp4: string, timeline: Timeline): Promise<DraftReview> {
+export async function reviewDraft(
+  mp4: string,
+  timeline: Timeline,
+  composite?: LabelOverlays,
+): Promise<DraftReview> {
   const dir = path.join(path.dirname(mp4), 'review');
   fs.mkdirSync(dir, { recursive: true });
   const { fps, width, height } = timeline.project;
@@ -60,12 +65,14 @@ export async function reviewDraft(mp4: string, timeline: Timeline): Promise<Draf
   function warn(clipId: string, entity: string, kind: string, first: number, detail: string) {
     const key = [clipId, entity, kind].join('/');
     const prior = lastWarning.get(key);
-    if (prior && prior.last === first - 1) prior.last = first;
-    else {
-      const a = { clipId, entity, kind, first, last: first, detail };
-      advisories.push(a);
-      lastWarning.set(key, a);
+    if (prior && prior.last === first - 1) {
+      prior.last = first;
+      return prior;
     }
+    const a = { clipId, entity, kind, first, last: first, detail };
+    advisories.push(a);
+    lastWarning.set(key, a);
+    return a;
   }
   const samples = new Map<number, Buffer>();
   const bin = resolveFfmpegBin();
@@ -240,6 +247,21 @@ export async function reviewDraft(mp4: string, timeline: Timeline): Promise<Draf
       fs.rmSync(raw, { force: true });
     }
     sheets.push(file);
+  }
+  // A bright grid behind bright text still spans a wide range, so also look right next to the lettering.
+  for (const [i, r] of regions.entries()) {
+    if (r.kind !== 'label' || !composite?.overlays.length || lastWarning.has([r.shot, r.entity, 'weak-contrast'].join('/')))
+      continue;
+    const found = await findLabelClash(mp4, fps, { ...r, to: Math.min(r.to, n - 1) }, composite, path.join(dir, 'label-' + i));
+    if (found)
+      warn(
+        r.shot,
+        r.entity,
+        'weak-contrast',
+        found.first,
+        Math.round(found.share * 100) +
+          '% of the picture next to the lettering is too close to it in brightness. Add a backing plate or calm the background.',
+      ).last = found.last;
   }
   for (const h of holds)
     advisories.push({

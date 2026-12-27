@@ -69,6 +69,62 @@ async function main() {
     assert.equal(brokenRes.data.line, 3);
     assert(brokenRes.data.traceback.includes('ZeroDivisionError'));
 
+    // 1b. Tracking masks must match the render: objects that do not render cannot hide a tracked part.
+    const maskRes = await postJson('/run', {
+      shot_id: 'mask_test',
+      clean: true,
+      source: `
+import bpy
+from helpers.picking import sample_mask
+from helpers.staging import cutaway
+
+scene = bpy.context.scene
+scene.render.resolution_x, scene.render.resolution_y = 640, 360
+bpy.ops.object.camera_add(location=(0, -10, 0), rotation=(1.5707963, 0, 0))
+scene.camera = bpy.context.object
+
+def cube(size, y, name=None):
+    bpy.ops.mesh.primitive_cube_add(size=size, location=(0, y, 0))
+    obj = bpy.context.object
+    if name:
+        obj["montage_id"] = name
+    return obj
+
+def seen(frame=1):
+    scene.frame_set(frame)
+    rows, boxes = sample_mask(scene, 64)
+    runs = [run for row in rows for run in row]
+    return {b[0]: b for b in boxes}, {key: min(r[2] for r in runs if r[1] == key) for key in {r[1] for r in runs}}
+
+core = cube(1, 0, "core")
+housing = cube(3, 0, "housing")
+assert "core" not in seen()[0], "a rendered housing hides the core"
+
+# Cut the front half away. The cutter is coplanar with the new inner face at y=0.5.
+cutter = cube(4, -1.5)
+cutaway(housing, cutter, 1, 20, (0, -8, 0))
+boxes, depth = seen()
+assert set(boxes) == {"core", "housing"}, boxes.keys()
+assert depth["core"] == 9500, depth
+assert depth["housing"] == 10500, depth
+assert "core" not in seen(20)[0], "the housing is whole again once the cutter has left"
+assert not cutter.hide_viewport and cutter.hide_render, "sampling must restore visibility"
+
+# A collection that is switched off for rendering counts as well.
+hidden = bpy.data.collections.new("Guides")
+scene.collection.children.link(hidden)
+guide = cube(4, -6)
+for collection in list(guide.users_collection):
+    collection.objects.unlink(guide)
+hidden.objects.link(guide)
+assert "core" not in seen()[0]
+hidden.hide_render = True
+assert "core" in seen()[0]
+`,
+    });
+    assert.equal(maskRes.status, 200, JSON.stringify(maskRes.data));
+    console.log('Masks ignore objects that do not render');
+
     // 2. Valid 3D scene using helpers.lookdev + helpers.animation -> describe + still
     const validScript = `
 import bpy

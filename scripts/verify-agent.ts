@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { REPO_ROOT } from '@local-montage/shared';
-import { runFfmpeg, probeMedia } from '@local-montage/compositor';
+import { runFfmpeg, probeMedia, withRenderSlot } from '@local-montage/compositor';
 
 const root = fs.mkdtempSync(path.join(REPO_ROOT, '.tools', 'agent-'));
 const slug = 'test';
@@ -104,6 +104,20 @@ try {
   assert(fs.existsSync(proxy.still));
   const compared = await call('compare_cuts', { before: job.hash, after: second.cutHash, shot: 'b' });
   assert.equal(compared.durationDelta, 0.5);
+  // Tools changed while a job waits for the renderer: it must not start with them.
+  const probe = path.join(REPO_ROOT, 'packages/blender-worker', 'verify_' + randomUUID().slice(0, 8) + '.py');
+  try {
+    const queued = await withRenderSlot(async () => {
+      const { job } = await call('job_submit');
+      while ((await call('job_status', { action: 'status', id: job.id })).job.state !== 'waiting') await sleep(200);
+      await sleep(1500);
+      fs.writeFileSync(probe, '# Temporary file from verify-agent\n');
+      return job;
+    });
+    await assert.rejects(wait(queued.id), /Environment changed/);
+  } finally {
+    fs.rmSync(probe, { force: true });
+  }
   const delivery = { cutHash: second.cutHash, resolution: '1080p' };
   await call('job_submit', { delivery }, true);
   await call('draft_approve', { ...delivery, userConfirmed: true });

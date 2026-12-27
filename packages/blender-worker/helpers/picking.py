@@ -6,8 +6,49 @@ import bpy
 from mathutils import Vector
 
 
+def _not_rendered(scene):
+    """Objects in the scene that the render skips, by their own setting or their collection's."""
+    shown, seen = set(), set()
+    def walk(collection, visible):
+        visible = visible and not collection.hide_render
+        for obj in collection.objects:
+            seen.add(obj)
+            if visible and not obj.hide_render:
+                shown.add(obj)
+        for child in collection.children:
+            walk(child, visible)
+    walk(scene.collection, True)
+    return seen - shown
+
+
+@contextmanager
+def _render_visibility(scene):
+    """Rays hit whatever the viewport shows, so briefly hide what the render leaves out.
+
+    Passing through such a hit instead would also miss a rendered face in the same place, which is
+    exactly where a cutaway leaves its new surface.
+    """
+    changed = [obj for obj in _not_rendered(scene) if not obj.hide_viewport]
+    try:
+        for obj in changed:
+            obj.hide_viewport = True
+        if changed:
+            bpy.context.view_layer.update()
+        yield
+    finally:
+        for obj in changed:
+            obj.hide_viewport = False
+        if changed:
+            bpy.context.view_layer.update()
+
+
 def sample_mask(scene, width):
-    """Opaque mesh first hits. Each row stores runs of [length, id, depth in mm]."""
+    """Rendered mesh first hits. Each row stores runs of [length, id, depth in mm]."""
+    with _render_visibility(scene):
+        return _sample_mask(scene, width)
+
+
+def _sample_mask(scene, width):
     camera = scene.camera
     if camera.data.type not in ("PERSP", "ORTHO") or not 8 <= width <= 512:
         raise ValueError("Use perspective/orthographic and montage_mask_width 8..512")

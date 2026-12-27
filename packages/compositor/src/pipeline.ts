@@ -1,5 +1,6 @@
-import {fileDigest,checkRecording,readEdit,writeEdit,type LocalEvent} from './edit.js';
-import {requireApproval,withRenderSlot} from './approval.js';
+import {fileDigest,checkRecording,readEdit,sceneEvents,writeEdit,type LocalEvent} from './edit.js';
+import {requireApproval} from './approval.js';
+import {withRenderSlot} from './render-slot.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -77,6 +78,8 @@ export interface RunCutOptions {
   projectDir: string;
   mode?: RenderMode;
   waitForSlot?: ()=>void;
+  /** Runs once the render slot is held, before any work. Throw to stop. */
+  onStart?: ()=>void;
   frozenDraft?: string;
   message?: string;
   blenderClient?: BlenderClient;
@@ -442,6 +445,7 @@ export async function renderOrFetchShot(opts: {
 
 export async function runCut(opts:RunCutOptions):Promise<RunCutResult>{
   return withRenderSlot(async()=>{
+    opts.onStart?.();
     const root=path.resolve(opts.projectDir);
     if(opts.previewEdit&&(opts.commit!==false||opts.mode!=='draft')) throw Error('Preview edits require uncommitted drafts');
     if(opts.frozenDraft && opts.mode!=='draft')throw Error('Frozen submissions require draft mode');
@@ -504,6 +508,13 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
     const renderedShots: string[] = [];
     const shotOutputs = new Map<string, string>();
 
+    // Cuts render in a temporary worktree. Stills and describe read these files from the project.
+    const renderTexture = async (tex: TextureSpec) => {
+      const made = await renderTextureAsset(projectDir, cacheRoot, tex, timeline.project.fps, shotOutputs);
+      const rel = path.relative(projectDir, made);
+      if (!opts.frozenHash || !rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+      fs.cpSync(made, path.join(artifactRoot, rel), { recursive: true });
+    };
     const orderedClips = topologicalOrderClips(timeline);
     await preflight(projectDir, timeline);
     stageTimingsMs.preflight_ms = Date.now() - totalStart;
@@ -520,7 +531,7 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
         stage: 'texture',
         shotId: tex.id,
       });
-      await renderTextureAsset(projectDir, cacheRoot, tex, timeline.project.fps, shotOutputs);
+      await renderTexture(tex);
       emitLiveEvent(artifactRoot, {
         type: 'texture_done',
         projectSlug: timeline.project.slug,
@@ -540,13 +551,13 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
         mode,
         blender,
         clip,
-        events: edit.events[clip.id],master:!!opts.profile&&opts.profile!=='web',
+        events: sceneEvents(edit, clip.id, 'video'),master:!!opts.profile&&opts.profile!=='web',
         hfResolutionOverride: opts.hfResolutionOverride,
       });
       shotOutputs.set(clip.id, res.filePath);
       for (const tex of dependentTextures) {
         if (tex.dependsOnShotId === clip.id) {
-          await renderTextureAsset(projectDir, cacheRoot, tex, timeline.project.fps, shotOutputs);
+          await renderTexture(tex);
         }
       }
       if (res.cacheHit) cachedShots.push(clip.id);
@@ -582,6 +593,7 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
           timeline,
           mode,
           blender,
+          events: sceneEvents(edit, ov.id, 'overlay'),
           anchors,masks,master:!!opts.profile&&opts.profile!=='web',
           clip: {
             id: ov.id,
@@ -690,12 +702,14 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
       transitionIn: v.transitionIn,
     }));
 
+    const held = new Set(timeline.script?.bindings.filter((b) => b.track === 'overlay' && b.until).map((b) => b.id));
     const overlaysInOrder: ResolvedOverlayInput[] = timeline.tracks.overlays.map((ov) => ({
       id: ov.id,
       filePath: overlayOutputs.get(ov.id)!,
       type: ov.type === 'image' ? 'image' : 'video',
       startSec: ov.startSec,
       durationSec: ov.durationSec,
+      hold: held.has(ov.id),
       x: ov.x ?? 0,
       y: ov.y ?? 0,
       opacity: ov.opacity ?? 1,
@@ -782,7 +796,7 @@ async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenH
           return [{ ...interval, first, boxes: JSON.parse(fs.readFileSync(file, 'utf8')) }];
         });
         if (picks.length) fs.writeFileSync(path.join(path.dirname(finalMp4), 'picks.json'), JSON.stringify(picks));
-        review = await reviewDraft(finalMp4, timeline);
+        review = await reviewDraft(finalMp4, timeline, { overlays: overlaysInOrder, designSize });
       } catch (e) {
         review = {error:String(e)};
       }
@@ -850,10 +864,14 @@ export function computeDeliverySize(
 }
 
 export async function deliverCut(opts: DeliveryOptions){
-  return withRenderSlot(()=>deliverSnapshot(opts),opts.waitForSlot);
+  return withRenderSlot(async()=>{
+    opts.onStart?.();
+    return deliverSnapshot(opts);
+  },opts.waitForSlot);
 }
 interface DeliveryOptions {
   waitForSlot?:()=>void;
+  onStart?:()=>void;
   projectDir: string;
   cutHash: string;
   resolution?: '1080p' | '4k';

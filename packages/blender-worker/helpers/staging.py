@@ -79,6 +79,7 @@ def visemes(face, mouth_cues, mapping, fps, first=1):
     if not names or any(name not in keys for name in names):
         raise ValueError("Check rig shape names")
     cursor = 0
+    closed = first  # First frame not used by the cue before
     for cue in mouth_cues:
         value = cue["value"]
         if value != "X" and value not in mapping:
@@ -86,10 +87,14 @@ def visemes(face, mouth_cues, mapping, fps, first=1):
         if cue["start"] < cursor or cue["end"] <= cue["start"]:
             raise ValueError("Unordered mouth cues")
         cursor = cue["end"]
-        a = first + round(fps*cue["start"])
+        # Sounds shorter than a frame still get one of their own.
+        a = max(closed, first + round(fps*cue["start"]))
         b = max(a+1, first + round(fps*cursor))
+        # Back-to-back cues hold until the next shape starts, so only a pause needs a closed key first.
+        lead = () if a == closed and a > first else ((a-1, 0),)
+        closed = b
         for name in names:
             key = keys[name]
-            for frame, weight in ((a-1, 0), (a, 1), (b-1, 1), (b, 0)):
+            for frame, weight in (*lead, (a, 1), (b-1, 1), (b, 0)):
                 key.value = weight if name == mapping.get(value) else 0
                 key.keyframe_insert("value", frame=frame)

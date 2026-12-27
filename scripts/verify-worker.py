@@ -3,6 +3,7 @@ import struct
 import sys
 import tempfile
 import zlib
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,6 +12,49 @@ from checkpoints import discard_partial
 
 with patch.dict(sys.modules, {name: MagicMock() for name in ("bpy", "gpu_setup", "introspect")}):
     from worker import _helper_dependencies
+
+
+# Load the one module: the helpers package itself needs a running Blender.
+with patch.dict(sys.modules, {"mathutils": MagicMock()}):
+    staging = spec_from_file_location("staging", Path(sys.path[0]) / "helpers" / "staging.py")
+    visemes = module_from_spec(staging)
+    staging.loader.exec_module(visemes)
+    visemes = visemes.visemes
+
+
+class Key:
+    """Stands in for one shape key and remembers its keyframes."""
+    def __init__(self):
+        self.value, self.frames = 0, {}
+
+    def keyframe_insert(self, _, frame):
+        self.frames[frame] = self.value
+
+    def at(self, frame):
+        before = max(f for f in self.frames if f <= frame)
+        after = min((f for f in self.frames if f >= frame), default=before)
+        a, b = self.frames[before], self.frames[after]
+        return a if before == after else a + (b - a) * (frame - before) / (after - before)
+
+
+def speak(cues):
+    keys = {"open": Key(), "wide": Key()}
+    face = MagicMock()
+    face.data.shape_keys.key_blocks = keys
+    visemes(face, [dict(zip(("start", "end", "value"), c)) for c in cues], {"A": "open", "B": "wide"}, 24)
+    return keys["open"], keys["wide"]
+
+
+# Back-to-back cues hold at full strength until the next shape starts.
+mouth, wide = speak([(0, .25, "A"), (.25, .5, "B"), (.5, .54, "A"), (.54, .8, "B")])
+assert [mouth.at(f) for f in range(1, 7)] == [1] * 6, mouth.frames
+assert [wide.at(f) for f in range(7, 13)] == [1] * 6, wide.frames
+assert mouth.at(13) == 1 and wide.at(13) == 0, "one-frame sounds must be visible"
+assert mouth.at(7) == 0 and wide.at(14) == 1 and wide.at(20) == 0
+# Sounds shorter than a frame still get one each, and silence closes the mouth.
+mouth, wide = speak([(0, .01, "A"), (.01, .02, "B"), (.5, .75, "A")])
+assert mouth.at(1) == 1 and wide.at(2) == 1 and mouth.at(2) == 0
+assert mouth.at(12) == 0 and mouth.at(13) == 1 and wide.at(12) == 0
 
 
 def chunk(name, data):
@@ -40,4 +84,4 @@ with tempfile.TemporaryDirectory() as d:
     assert good.read_bytes() == png and not partial.exists()
     discard_partial(d, 1, 3, 2, 1)
     assert not good.exists()
-print("PASS helper reachability and partial PNG recovery")
+print("PASS helper reachability, mouth shapes and partial PNG recovery")

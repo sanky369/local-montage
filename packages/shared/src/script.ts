@@ -2,6 +2,13 @@ import { z } from 'zod';
 
 const id = z.string().regex(/^[\w-]+$/);
 const frames = z.number().int();
+/** `edge` is the default side of a word: bindings start on it, `until` ends on it. */
+const anchor = (edge: 'start' | 'end') =>
+  z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('shot'), shot: id }),
+    z.object({ kind: z.literal('word'), line: id, word: id, edge: z.enum(['start', 'end']).default(edge) }),
+    z.object({ kind: z.literal('absolute'), frame: frames.nonnegative() }),
+  ]);
 export const WordSchema = z
   .object({
     id,
@@ -31,12 +38,11 @@ export const BindingSchema = z
   .object({
     track: z.enum(['overlay', 'audio', 'cue', 'event', 'chapter']),
     id,
-    anchor: z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('shot'), shot: id }),
-      z.object({ kind: z.literal('word'), line: id, word: id, edge: z.enum(['start', 'end']).default('start') }),
-      z.object({ kind: z.literal('absolute'), frame: frames.nonnegative() }),
-    ]),
+    anchor: anchor('start'),
     offsetFrames: frames.default(0),
+    /** Overlays only: where it ends. A shot means the end of that shot, a word the end of that word. */
+    until: anchor('end').optional(),
+    untilOffsetFrames: frames.default(0),
     lockFrame: frames.nonnegative().optional(),
     label: z.string().optional(),
   })

@@ -141,6 +141,86 @@ try {
   const { reportPath } = await reviewDraft(outPath, t);
   const qa = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   assert.deepEqual(qa.advisories.map((a: any) => a.kind).sort(), ['still-subject', 'weak-contrast']);
+
+  // Label readability is judged against the picture around the glyphs, not the whole region.
+  const draw = (name: string, base: string, boxes: string[]) =>
+    runFfmpeg([
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=' + base + ':s=640x360,format=rgba',
+      '-vf',
+      boxes.join(',') || 'null',
+      '-frames:v',
+      '1',
+      file(name),
+    ]);
+  const box = (x: number, y: number, w: number, h: number, color: string) =>
+    `drawbox=${x}:${y}:${w}:${h}:${color}:t=fill:replace=1`;
+  const lines = (step: number) =>
+    Array.from({ length: Math.ceil(640 / step) }, (_, i) => [
+      box(i * step, 0, 3, 360, '0xF0F0F0'),
+      ...(i * step < 360 ? [box(0, i * step, 640, 3, '0xF0F0F0')] : []),
+    ]).flat();
+  // Letter-like strokes: "HHHH"
+  const glyphs = Array.from({ length: 4 }, (_, i) => [
+    box(230 + i * 48, 150, 7, 60, 'white'),
+    box(258 + i * 48, 150, 7, 60, 'white'),
+    box(230 + i * 48, 177, 35, 7, 'white'),
+  ]).flat();
+  await draw('grid.png', '0x101828', lines(12));
+  await draw('sparse.png', '0x101828', lines(120));
+  await draw('plain.png', '0x101828', []);
+  await draw('text.png', 'black@0', glyphs);
+  await draw('plate.png', 'black@0', [box(210, 135, 220, 90, '0x101828'), ...glyphs]);
+  const weak = async (base: string, label: string) => {
+    const labelled = TimelineSchema.parse({
+      project,
+      tracks: {
+        video: [{ id: 'base', type: 'image', sourcePath: base, durationSec: 1 }],
+        overlays: [{ id: 'l', type: 'image', sourcePath: label, startSec: 0, durationSec: 1 }],
+      },
+      script: {
+        lines: [],
+        reviewRegions: [
+          { kind: 'label', entity: 'name', shot: 'base', box: [0.3, 0.35, 0.4, 0.3], minContrast: 4.5 },
+        ],
+      },
+    });
+    const overlays = [
+      {
+        id: 'l',
+        type: 'image' as const,
+        filePath: file(label),
+        startSec: 0,
+        durationSec: 1,
+        x: 0,
+        y: 0,
+        opacity: 1,
+      },
+    ];
+    const mp4 = file('label.mp4');
+    await compileTimelineToMp4({
+      ...project,
+      outPath: mp4,
+      videos: [{ id: 'base', type: 'image', filePath: file(base), durationSec: 1 }],
+      overlays,
+      audios: [],
+      audioSampleRate: 48000,
+    });
+    const report = await reviewDraft(mp4, labelled, { overlays, designSize: project });
+    return JSON.parse(fs.readFileSync(report.reportPath, 'utf8')).advisories.filter(
+      (a: any) => a.kind === 'weak-contrast',
+    );
+  };
+  const [busy] = await weak('grid.png', 'text.png');
+  assert(busy, 'white text over a white grid must be reported');
+  assert.equal(busy.entity, 'name');
+  assert(busy.first >= 0 && busy.last <= 23 && busy.last > busy.first);
+  assert.deepEqual(await weak('plain.png', 'text.png'), [], 'white text on a dark ground is readable');
+  assert.deepEqual(await weak('sparse.png', 'text.png'), [], 'a few bright lines are acceptable');
+  assert.deepEqual(await weak('grid.png', 'plate.png'), [], 'a backing plate makes the label readable');
   console.log(
     'PASS alignment, stale and silent voice, composited master, stem duration, hold exception, subject and label review',
   );

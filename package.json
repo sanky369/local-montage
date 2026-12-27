@@ -20,6 +20,8 @@
     "verify:formats": "tsx scripts/verify-formats.ts",
     "verify:quality": "tsx scripts/verify-quality.ts",
     "verify:agent": "tsx scripts/verify-agent.ts",
+    "verify:edit": "tsx scripts/verify-edit.ts",
+    "verify:composite": "tsx scripts/verify-composite.ts",
     "verify:linked": "tsx scripts/verify-linked.ts",
     "verify:board": "tsx scripts/verify-board.ts",
     "jobs": "tsx scripts/jobs.ts",

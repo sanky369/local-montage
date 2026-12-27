@@ -13,6 +13,27 @@ function getHyperframesScript(): string {
   throw new Error(`hyperframes CLI entrypoint not found at ${candidate}`);
 }
 
+/**
+ * HyperFrames serves only the composition folder, so a path that leaves it renders as a missing file
+ * without any error. Name it instead.
+ */
+function assertSelfContained(dir: string) {
+  if (!fs.statSync(dir).isDirectory()) return;
+  for (const name of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.(html?|css)$/i.test(name) || /(^|[\\/])(node_modules|\.hyperframes)[\\/]/.test(name)) continue;
+    const file = path.join(dir, name);
+    const text = fs.readFileSync(file, 'utf8').replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, '');
+    for (const [, ref] of text.matchAll(/["'`(=]\s*(\.\.\/[^"'`()\s<>]+)/g)) {
+      const target = path.relative(dir, path.resolve(path.dirname(file), ref));
+      if (target.startsWith('..') || path.isAbsolute(target))
+        throw new Error(
+          `${name} uses ${ref}, which is outside its composition folder and cannot be loaded. ` +
+            'Copy the file into the folder and change the path.',
+        );
+    }
+  }
+}
+
 async function execHyperframes(
   args: string[],
   cwd: string,
@@ -88,6 +109,7 @@ export async function hfCheck(
   opts: { strict?: boolean; snapshots?: boolean } = {},
 ): Promise<{ ok: boolean; report: any; raw: string }> {
   const abs = path.resolve(dir);
+  assertSelfContained(abs);
   const args = ['check', abs, '--json', '--no-craft'];
   if (opts.strict) args.push('--strict');
   if (opts.snapshots) args.push('--snapshots');
@@ -102,6 +124,7 @@ export async function hfSnapshot(
   outDir: string,
 ): Promise<{ paths: string[]; stdout: string }> {
   const abs = path.resolve(dir);
+  assertSelfContained(abs);
   const absOut = path.resolve(outDir);
   fs.mkdirSync(absOut, { recursive: true });
 
@@ -137,6 +160,7 @@ export async function hfRender(
   },
 ): Promise<{ outPath: string; format: string; stdout: string }> {
   const abs = path.resolve(dir);
+  assertSelfContained(abs);
   const absOut = path.resolve(opts.outPath);
   fs.mkdirSync(path.dirname(absOut), { recursive: true });
 

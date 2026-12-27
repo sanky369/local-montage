@@ -1,4 +1,4 @@
-import {withRenderSlot,readEdit,renderManim,extractFramePng} from '@local-montage/compositor';
+import {withRenderSlot,readEdit,sceneEvents,renderManim,extractFramePng} from '@local-montage/compositor';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -36,7 +36,7 @@ export function registerInspectTools(server: McpServer): void {
       const outPath=path.join(folder,'preview.mp4');
       const result=await withRenderSlot(()=>renderManim(resolveContainedPath(dir,args.shotPath),{
         outPath,width,height,fps,durationSec:args.durationSec,projectDir:dir,transparent:false,
-        events:args.shotId?readEdit(dir).events[args.shotId]:undefined,scene:args.scene,mode:'draft'
+        events:args.shotId?sceneEvents(readEdit(dir),args.shotId):undefined,scene:args.scene,mode:'draft'
       }));
       const images:McpContentBlock[]=[];
       for(const f of args.frames){
@@ -88,7 +88,7 @@ export function registerInspectTools(server: McpServer): void {
         const scriptPath = args.shotPath ? resolveContainedPath(dir, args.shotPath) : undefined;
         const res = await withRenderSlot(()=>sharedBlenderClient.describe({
           scriptPath,
-          params:args.shotId?{events:readEdit(dir).events[args.shotId]??[]}:undefined,
+          params:args.shotId?{events:sceneEvents(readEdit(dir),args.shotId)??[]}:undefined,
           shotId: args.shotId || args.shotPath,
           projectDir: dir,
           clean: args.clean,
@@ -134,7 +134,7 @@ export function registerInspectTools(server: McpServer): void {
 
         const res = await withRenderSlot(()=>sharedBlenderClient.still({
           scriptPath,
-          params:args.shotId?{events:readEdit(dir).events[args.shotId]??[]}:undefined,
+          params:args.shotId?{events:sceneEvents(readEdit(dir),args.shotId)??[]}:undefined,
           shotId: args.shotId || args.shotPath,
           projectDir: dir,
           clean: args.clean,
@@ -188,7 +188,7 @@ export function registerInspectTools(server: McpServer): void {
         const dir = resolveExistingProjectDir(args.slug);
         const compDir = resolveContainedPath(dir, args.compositionDir);
         const {width,height,fps}=readProjectConfig(dir);
-        const events=args.shotId?readEdit(dir).events[args.shotId]:undefined;
+        const events=args.shotId?sceneEvents(readEdit(dir),args.shotId):undefined;
         const {lintRes,checkRes,snapRes}=await withComposition(dir,compDir,{width,height,fps,events},async comp=>{
           const lintRes=await hfLint(comp);
           const checkRes=await hfCheck(comp,{strict:args.strict});

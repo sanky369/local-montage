@@ -184,7 +184,11 @@ async function main() {
   };
   try {
     save('waiting', { pid: process.pid, error: null, started: null, step: 0 });
-    if (JSON.stringify(job.environment) !== JSON.stringify(env())) throw Error('Environment changed since submit');
+    const checkEnvironment = () => {
+      if (JSON.stringify(job.environment) !== JSON.stringify(env()))
+        throw Error('Environment changed since submit');
+    };
+    checkEnvironment();
     const onProgress = (step: number, total: number, message: string) => {
       log(message);
       save('running', { step, total, message, started: job.started ?? Date.now() });
@@ -197,6 +201,8 @@ async function main() {
         resolution: job.resolution,
         profile: job.profile,
         waitForSlot: check,
+        // Tools can change while the job waits, so look again once it is its turn.
+        onStart: checkEnvironment,
         onProgress,
       });
       save('done', { outPath: result.outPath, probe: result.probe });
@@ -207,6 +213,7 @@ async function main() {
         mode: 'draft',
         message: 'Queued draft',
         waitForSlot: check,
+        onStart: checkEnvironment,
         onProgress,
       });
       save('done', {

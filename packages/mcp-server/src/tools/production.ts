@@ -29,6 +29,7 @@ import {
   findLatestCut,
   runFfmpeg,
   getCutManifestForRef,
+  listApprovals,
   requireApproval,
   type Edit,
 } from '@local-montage/compositor';
@@ -202,7 +203,6 @@ export function registerProductionTools(server: McpServer) {
       const t = edit.timeline;
       const notes = path.join(dir, '.montage/notes.json');
       const latest = findLatestCut(dir, ['draft']);
-      const delivery = latest ? path.join(path.dirname(latest.mp4Path), 'approval.json') : null;
       const files = [...t.tracks.video, ...t.tracks.overlays]
         .flatMap((v) => [v.sourcePath, ...(v.deps ?? [])])
         .concat(t.tracks.audio.map((a) => a.filePath));
@@ -247,7 +247,7 @@ export function registerProductionTools(server: McpServer) {
           return st.bavail * st.bsize;
         })(),
         pendingReview: latest
-          ? { hash: latest.hash, approval: delivery && fs.existsSync(delivery) ? read(delivery) : null }
+          ? { hash: latest.hash, approvals: listApprovals(dir, latest.hash) }
           : undefined,
         next: missing.length
           ? 'Supply missing dependencies'

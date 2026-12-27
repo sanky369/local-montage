@@ -11,6 +11,7 @@ import {
   type Line,
 } from '@local-montage/shared';
 import { computeTimelineLayout } from './versioning.js';
+import { captionLine } from './captions.js';
 
 export function readEdit(dir: string) {
   const read = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
@@ -68,6 +69,35 @@ export type LocalEvent = {
   values?: Record<string, { value: number; units?: string }>;
 };
 export type Edit = ReturnType<typeof resolveEdit>;
+/**
+ * Events in the clock of the file being rendered. `edit.events` counts from the visible start of a shot,
+ * but a trimmed shot starts part-way through its scene and an overlay has its own zero.
+ */
+export function sceneEvents(
+  { timeline, shots, events }: Edit,
+  id: string,
+  track: 'video' | 'overlay' = timeline.tracks.video.some((v) => v.id === id) ? 'video' : 'overlay',
+): LocalEvent[] | undefined {
+  const { fps } = timeline.project;
+  if (track === 'video') {
+    const clip = timeline.tracks.video.find((v) => v.id === id);
+    // Manim always renders its scene from the start.
+    const trim = clip?.type === 'manim' ? 0 : (clip?.inSec ?? 0);
+    if (!trim) return events[id];
+    return events[id]?.map((e) => ({ ...e, frame: e.frame + Math.round(trim * fps), sec: e.sec + trim }));
+  }
+  const overlay = timeline.tracks.overlays.find((o) => o.id === id);
+  if (!overlay) return undefined;
+  const visible = shots
+    .flatMap((s) =>
+      (events[s.clipId] ?? []).map((e) => {
+        const sec = Math.round(((s.startFrame + e.frame) / fps - overlay.startSec) * 1e6) / 1e6;
+        return { ...e, frame: Math.round(sec * fps), sec };
+      }),
+    )
+    .filter((e) => e.sec >= 0 && e.sec < overlay.durationSec);
+  return visible.length ? visible : undefined;
+}
 export function resolveEdit(input: Timeline, story?: Story) {
   const t = structuredClone(input);
   const { fps, audioSampleRate } = t.project;
@@ -215,19 +245,17 @@ export function resolveEdit(input: Timeline, story?: Story) {
     const key = b.track + '/' + b.id;
     if (bindings.has(key)) throw Error('Duplicate binding ' + key);
     bindings.add(key);
-    const a = b.anchor;
-    let f: number, owner: string | undefined;
-    if (a.kind === 'word') {
+    const locate = (a: typeof b.anchor, shotEdge: 'startFrame' | 'endFrame') => {
+      if (a.kind === 'absolute') return { frame: a.frame };
+      if (a.kind === 'shot') return { frame: shotFor(a.shot)[shotEdge], owner: a.shot };
       const l = lines.get(a.line),
         w = l?.words.find((w) => w.id === a.word);
       if (!w || !l) throw Error('Missing word ' + a.line + '/' + a.word + ' for ' + key);
-      owner = l.shot;
-      f = shotFor(owner).startFrame + l.leadFrames + frame(w[a.edge]);
-    } else if (a.kind === 'shot') {
-      owner = a.shot;
-      f = shotFor(owner).startFrame;
-    } else f = a.frame;
-    f += b.offsetFrames;
+      return { frame: shotFor(l.shot).startFrame + l.leadFrames + frame(w[a.edge]), owner: l.shot };
+    };
+    const { frame: anchored, owner }: { frame: number; owner?: string } = locate(b.anchor, 'startFrame');
+    const f = anchored + b.offsetFrames;
+    if (b.until && b.track !== 'overlay') throw Error('Only overlays can use until: ' + key);
     if (b.lockFrame !== undefined && b.lockFrame !== f)
       throw Error(
         'Locked ' +
@@ -255,6 +283,20 @@ export function resolveEdit(input: Timeline, story?: Story) {
     const item = items.find((x) => x.id === b.id);
     if (!item) throw Error('Missing target ' + key);
     item.startSec = f / fps;
+    if (b.until) {
+      const end = locate(b.until, 'endFrame').frame + b.untilOffsetFrames;
+      if (end <= f) throw Error('Overlay ends before it starts: ' + key);
+      item.durationSec = (end - f) / fps;
+    } else if (b.track === 'overlay' && owner) {
+      const s = shotFor(owner);
+      const authored = input.tracks.video.find((v) => v.id === owner)!;
+      const end = f + frame(item.durationSec!);
+      if (end - s.startFrame >= frame(authored.durationSec) && end < s.endFrame)
+        warnings.push(
+          'Overlay ' + b.id + ' ends ' + (s.endFrame - end) + ' frames before shot ' + owner +
+            ', which it used to cover. Bind its end with until.',
+        );
+    }
     if (f + frame(item.durationSec ?? 0) > frame(layout.totalDurationSec)) throw Error('Truncated ' + key);
   }
   let previousEnd = 0;
@@ -275,11 +317,8 @@ export function resolveEdit(input: Timeline, story?: Story) {
       fadeOutSec: 0,
     });
     if (l.chapter) chapters.push({ title: l.chapter, frame: s.startFrame });
-    const separator = /^(zh|ja|th)(-|$)/i.test(script!.locale) ? '' : ' ';
-    let group: string[] = [],
-      from = 0;
-    l.words.forEach((w, i) => {
-      if (!group.length) from = start + w.start;
+    captions.push(...captionLine(l, start, script!.locale));
+    l.words.forEach((w) => {
       const time = start + w.start;
       words.push({
         line: l.id,
@@ -290,19 +329,12 @@ export function resolveEdit(input: Timeline, story?: Story) {
         sample: Math.round(time * audioSampleRate),
         frame: frame(time),
       });
-      group.push(w.word);
-      const next = l.words[i + 1];
-      if (
-        !next ||
-        next.start - w.end > 0.45 ||
-        next.end + start - from > 4 ||
-        Array.from(group.join(separator) + next.word).length >= (separator ? 42 : 20)
-      ) {
-        captions.push({ line: l.id, text: group.join(separator), start: from, end: start + w.end });
-        group = [];
-      }
     });
   }
+  // Leave each caption up long enough to read, without touching the next one.
+  captions.forEach((c, i) => {
+    c.end = Math.max(c.end, Math.min(c.start + 1, captions[i + 1]?.start ?? layout.totalDurationSec));
+  });
   if (script) {
     for (const a of [...t.tracks.audio, ...t.cues]) {
       if (a.type !== 'voice') continue;
@@ -344,14 +376,12 @@ export function writeEdit(dir: string, edit: Edit) {
   fs.writeFileSync(path.join(dir, 'edit.json'), JSON.stringify(edit, null, 2));
   if (!edit.timeline.script) return;
   const locale = edit.timeline.script.locale;
-  const cues = edit.captions.map(
-    (c) => stamp(c.start) + ' --> ' + stamp(c.end) + '\n' + c.text.replace(/&/g, '&amp;').replace(/</g, '&lt;'),
-  );
-  fs.writeFileSync(path.join(dir, locale + '.vtt'), 'WEBVTT\n\n' + cues.join('\n\n') + '\n');
-  fs.writeFileSync(
-    path.join(dir, locale + '.srt'),
-    cues.map((s, i) => i + 1 + '\n' + s.replace(/(\d\d:\d\d:\d\d)\./g, '$1,')).join('\n\n') + '\n',
-  );
+  const time = (c: Edit['captions'][number]) => stamp(c.start) + ' --> ' + stamp(c.end);
+  // Entities belong to WebVTT only. SRT players and FFmpeg would show them as typed.
+  const vtt = edit.captions.map((c) => time(c) + '\n' + c.text.replace(/&/g, '&amp;').replace(/</g, '&lt;'));
+  const srt = edit.captions.map((c, i) => i + 1 + '\n' + time(c).replaceAll('.', ',') + '\n' + c.text);
+  fs.writeFileSync(path.join(dir, locale + '.vtt'), 'WEBVTT\n\n' + vtt.join('\n\n') + '\n');
+  fs.writeFileSync(path.join(dir, locale + '.srt'), srt.join('\n\n') + '\n');
   fs.writeFileSync(
     path.join(dir, 'chapters.txt'),
     edit.chapters.map((c) => stamp(c.frame / edit.timeline.project.fps).slice(0, 8) + ' ' + c.title).join('\n'),
