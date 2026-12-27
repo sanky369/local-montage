@@ -1,13 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPO_ROOT } from '@local-montage/shared';
+import { REPO_ROOT,resolveManimPython,resolveBlenderBin,resolveFfmpegBin } from '@local-montage/shared';
 import type { BlenderClient } from './blender-client.js';
 import { probeMedia } from './ffmpeg.js';
 
 export const CACHE_SCHEMA_VERSION = 2;
 
 export interface ShotCacheKeyInput {
+  events?:unknown;
   shotId: string;
   projectDir: string;
   sourcePath: string;
@@ -46,20 +47,25 @@ function hashFileInto(hasher: crypto.Hash, absPath: string, label: string): void
     return;
   }
   hasher.update(`FILE:${label}:${stat.size}\n`);
-  hasher.update(fs.readFileSync(absPath));
+  const fd=fs.openSync(absPath,'r');
+  try{
+    const buf=Buffer.allocUnsafe(Math.min(stat.size||1,1024*1024));
+    let count;
+    while((count=fs.readSync(fd,buf))>0)hasher.update(buf.subarray(0,count));
+  }finally{fs.closeSync(fd);}
   hasher.update('\n');
 }
 
-function getWorkerHelperFiles(): string[] {
+function getWorkerHelperFiles(selected?:string[]|null): string[] {
   const workerRoot = path.join(REPO_ROOT, 'packages', 'blender-worker');
   const out: string[] = [];
-  for (const rel of ['gpu_setup.py', 'worker.py', 'checkpoints.py', 'helpers']) {
+  for (const rel of ['gpu_setup.py', 'worker.py', 'introspect.py', 'checkpoints.py', 'helpers']) {
     const full = path.join(workerRoot, rel);
     if (!fs.existsSync(full)) continue;
     const st = fs.statSync(full);
     if (st.isDirectory()) {
       for (const f of fs.readdirSync(full)) {
-        if (f.endsWith('.py')) out.push(path.join(full, f));
+        if (f.endsWith('.py')&&(f==='picking.py'||!selected||selected.includes(f))) out.push(path.join(full, f));
       }
     } else {
       out.push(full);
@@ -169,7 +175,17 @@ export async function computeShotCacheKey(
     ? input.sourcePath
     : path.resolve(input.projectDir, input.sourcePath);
 
+  const identity=(file:string|null)=>{
+    if(!file||!fs.existsSync(file))return null;
+    const info=fs.statSync(file);
+    return [path.basename(file),info.size,info.mtimeMs];
+  };
+  const hf=path.join(REPO_ROOT,'node_modules/hyperframes/package.json');
+  const renderer=input.blenderClient?identity(resolveBlenderBin()):input.plainSource?identity(resolveManimPython()):
+    fs.existsSync(hf)?JSON.parse(fs.readFileSync(hf,'utf8')).version:null;
   const meta = {
+    renderer,ffmpeg:identity(resolveFfmpegBin()),
+    events:input.events,
     cacheSchema: CACHE_SCHEMA_VERSION,
     shotId: input.shotId,
     width: input.width,
@@ -198,13 +214,14 @@ export async function computeShotCacheKey(
     deps.push(...pyDeps);
     for (const f of [absSource, ...pyDeps]) deps.push(...collectLiteralTextureRefs(f, input.projectDir));
   } else if (absSource.endsWith('.py') && fs.existsSync(absSource)) {
-    const pyDeps = await resolvePythonDepsWithAst(absSource, input.projectDir, input.blenderClient);
+    const graph=await input.blenderClient?.dependencyGraph?.(absSource,input.projectDir).catch(()=>undefined);
+    const pyDeps = graph?.files??await resolvePythonDepsWithAst(absSource, input.projectDir, input.blenderClient);
     deps.push(...pyDeps);
     deps.push(...collectLiteralTextureRefs(absSource, input.projectDir));
     for (const pyFile of pyDeps) {
       deps.push(...collectLiteralTextureRefs(pyFile, input.projectDir));
     }
-    for (const helperFile of getWorkerHelperFiles()) {
+    for (const helperFile of getWorkerHelperFiles(graph?.helpers)) {
       hashFileInto(hasher, helperFile, 'worker/' + path.basename(helperFile));
     }
   }

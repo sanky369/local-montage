@@ -1,3 +1,4 @@
+import { ScriptSchema } from './script.js';
 import { z } from 'zod';
 
 export const AspectRatioSchema = z.enum(['16:9', '9:16', '1:1']);
@@ -183,6 +184,7 @@ export const OverlayClipSchema = z.object({
   y: z.union([z.number(), z.string()]).default(0),
   opacity: z.number().min(0).max(1).default(1),
   /** "frame" scales the overlay to fill the timeline frame; "native" keeps its own pixel size. Default: frame for hyperframes and manim, native otherwise. */
+  follow:z.object({shot:z.string().min(1),entity:z.string().min(1),mask:z.boolean().optional()}).optional(),
   fit: z.enum(['frame', 'native']).optional(),
   deps: z.array(z.string()).optional(),
   transparent: z.boolean().default(true),
@@ -221,6 +223,7 @@ export const AudioCueSchema = z.object({
 export type AudioCue = z.infer<typeof AudioCueSchema>;
 
 export const TimelineSchema = z.object({
+  script: ScriptSchema.optional(),
   version: z.literal(1).default(1),
   project: ProjectConfigSchema,
   textures: z.array(TextureSpecSchema).default([]),
@@ -230,6 +233,14 @@ export const TimelineSchema = z.object({
     audio: z.array(AudioTrackClipSchema).default([]),
   }),
   cues: z.array(AudioCueSchema).default([]),
+}).superRefine((t,ctx)=>{
+  for (const [name,items] of Object.entries({...t.tracks,textures:t.textures,cues:t.cues})) {
+    const seen=new Set<string>();
+    for (const {id} of items) {
+      if (seen.has(id)) ctx.addIssue({code:'custom',message:'Duplicate '+name+' clip id: '+id});
+      seen.add(id);
+    }
+  }
 });
 export type Timeline = z.infer<typeof TimelineSchema>;
 

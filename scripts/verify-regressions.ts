@@ -1,3 +1,4 @@
+import {approveDraft} from '@local-montage/compositor';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -399,6 +400,7 @@ bpy.context.scene.camera = cam
       'utf8',
     );
     const wideCut = await runCut({ projectDir: WIDE_DIR, mode: 'draft', message: 'wide cut', blenderClient: blender });
+    approveDraft(WIDE_DIR,wideCut.manifest!.hash,'1080p');
     const wideDelivered = await deliverCut({ projectDir: WIDE_DIR, cutHash: wideCut.manifest!.hash, resolution: '1080p', blenderClient: blender });
     assert.equal(wideDelivered.probe.width, 1920);
     assert.equal(wideDelivered.probe.height, 806);
@@ -546,11 +548,12 @@ bpy.context.scene.camera = cam
     // P0-4 & P1-9: deliverCut on 3.2MB tracked repo (git worktree)
     // A final cut at delivery size must be reused by deliver: the worktree checkout has to be
     // byte-identical to the project (no line-ending conversion), or every cache key changes.
+    approveDraft(PROJECT_DIR,cut3.manifest!.hash,'1080p');
     const cutFinal = await runCut({ projectDir: PROJECT_DIR, mode: 'final', message: 'reg cut final', blenderClient: blender });
     assert(cutFinal.renderedShots.includes('s01'), 'final cut renders s01 once');
     const delivered = await deliverCut({
       projectDir: PROJECT_DIR,
-      cutHash: cutFinal.manifest!.hash,
+      cutHash: cut3.manifest!.hash,
       resolution: '1080p',
       blenderClient: blender,
     });

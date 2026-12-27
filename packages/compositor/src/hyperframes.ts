@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -214,4 +215,39 @@ export async function hfRenderTexture(
     fps: opts.fps,
   });
   return { outPath: absOut };
+}
+
+/** Restrict inspection to commands that return diagnostics, without installing catalog assets. */
+export async function hfInspect(target:string,kind:'validate'|'audio'|'probe'|'cuts'){
+  const file=path.resolve(target);
+  const dir=fs.statSync(file).isDirectory();
+  if(dir!==(kind==='validate'))throw Error('Validate needs a composition directory. Other measurements need a media file.');
+  const args=kind==='validate'||kind==='audio'?[kind,file,'--json']:['measure',kind,file,'--json'];
+  const res=await execHyperframes(args,dir?file:path.dirname(file));
+  const report=extractLastJson(res.stdout)??extractLastJson(res.stderr);
+  if(!report)throw Error('No JSON from HyperFrames: '+(res.stderr||res.stdout).slice(-2000));
+  return {passed:res.exitCode===0,report};
+}
+
+export async function withComposition<T>(
+  projectDir:string,absSrc:string,opts:{events?:unknown[];anchors?:unknown;masks?:unknown;fps:number;width:number;height:number},
+  use:(composition:string)=>Promise<T>
+):Promise<T>{
+  const {fps,width,height}=opts;
+  if(!opts.events?.length&&!opts.anchors)return use(absSrc);
+  const staged=path.join(projectDir,'.montage/tmp','html-'+crypto.randomUUID());
+  if(!fs.statSync(absSrc).isDirectory()||staged.startsWith(absSrc+path.sep))throw Error('Use a dedicated HyperFrames composition directory');
+  try {
+    fs.cpSync(absSrc,staged,{recursive:true,filter:p=>path.basename(p)!=='.hyperframes'});
+        const index=path.join(staged,'index.html');
+        const payload=JSON.stringify({events:opts.events??[],anchors:opts.anchors,masks:opts.masks,fps,width,height}).replaceAll('<','\\u003c');
+        const tag='<script>window.MONTAGE='+payload+';</script>';
+        const html=fs.readFileSync(index,'utf8');
+        fs.writeFileSync(index,/<head\b[^>]*>/i.test(html)?html.replace(/<head\b[^>]*>/i,m=>m+tag):tag+html);
+
+    return await use(staged);
+  }finally{
+    try{fs.rmSync(staged,{recursive:true,force:true,maxRetries:4,retryDelay:150});}
+    catch(err:any){if(!['EBUSY','EPERM'].includes(err.code))throw err;}
+  }
 }

@@ -5,6 +5,13 @@ description: Direct and produce code-driven 3D & 2D motion films locally using B
 
 # local-montage Directing Playbook
 
+Work from the Local Montage repository root. Read `LINKED_EDITING.md` before linked narration, corrections, localization or packaging and `PRODUCTION.md` before operating the queue. Use only trusted shot code. The following tools preserve the approval sequence below.
+
+- Start with `project_status`. Check missing inputs, untracked assets, language, render budget and pending decisions. Use `plan_edit`, then `preview_edit` for a cached working draft without writing the timeline. Apply with the expected revision and a fresh UUID requestId. Reuse that ID only when retrying the same request. Restore a backup using the previous revision and a new plan.
+- For occlusion, enable Blender scene property `montage_mask_width` and opt into `follow.mask` for HTML. Inspect both the reveal and hidden frames. Check continuity and any translated labels at phone size. For acting, use the dialogue command, edit mouth cues and stage gaze and gestures separately.
+- Inspect `review_cut` evidence. Pass its preview arguments to `preview_range` with phone and speaker monitoring when appropriate. Compare decoded frame ranges and stereo A/B dialogue via `compare_cuts`. A proposed preview never grants approval.
+- Queue approved deliveries and package clean and optionally captioned versions. Review claims, rights, covers and subtitles. Use authorized retention exports or an explicitly requested read-only channel query. Keep publishing separate.
+
 You are directing films inside `local-montage`, a deterministic, code-driven 3D + motion graphics video studio. Every shot is real code (`shots/*.py` for Blender 3D, `shots/*/index.html` for HyperFrames 2D, Manim scene files for math animation) compiled onto a single Git-versioned timeline.
 
 ## 1. Pre-Production & Pacing
@@ -15,12 +22,12 @@ Work through these steps in order. **Do not record the full narration or run a `
 2. **Ask for the visual direction (or template confirmation) and the voice in one message, then wait for the answer.**
    - *Visual world:* for an open brief without a chosen template, pitch three concrete concepts (or offer a matching saved template as an option). Describe how the same moment would look and move in each, and recommend one.
    - *Voice:* offer 2-4 named voices from the list below plus captions-only (if using a template, include its saved voice as the recommended default). Asking which provider to use is not enough; the user must pick a voice.
-3. **Show samples of the chosen direction.** Render one representative `blender_still`, and one script line per candidate voice with `audio_generate` (unless reusing an already-approved template voice and the user confirms reusing it). If the user rejects a sample, revise it and show it again.
+3. **Show samples of the chosen direction.** Render a representative style frame and short motion sample in the actual renderer (`blender_still`, `hyperframes_check` or `manim_preview`), and one script line per candidate voice with `audio_generate` (unless reusing an already-approved template voice and the user confirms reusing it). If the user rejects a sample, revise it and show it again.
 4. **Get approval** of the sample still and the voice.
 5. **Record the narration and measure it** before building shots. Derive each shot's `durationSec` and cue frames from the real audio with `audio_transcribe`. Trim the script now if it runs long. Copy approved narration to `assets/vo/` and reference via `filePath` in `tracks.audio`.
 6. **Animatic (optional, for > 20s complex staging).** Run `cut` with `mode: "animatic"` (fast Workbench preview) when you want to validate camera blocking and pacing before lighting/shaders.
-7. **MANDATORY fast low-res `draft` cut & user review.** Always run `cut(slug, mode="draft")` first (640px max / half-size, 16 samples). **Never skip straight to `final` or `deliver`** (`cut(mode="final")` refuses to run unless the latest draft cut matches the current project files, and `deliver` refuses any `cutHash` that is not a draft or final cut; re-cut `draft` after every edit). Share the returned `studioUrl` and filmstrip frames, then address any Review Studio notes (`notes_list` -> edit targeted shot -> re-cut `draft` -> `notes_resolve`) until the user approves the rough cut.
-8. **Ask final resolution (`1080p` vs `4K`) & render final delivery.** Once the draft is approved, **explicitly ask the user whether they want final `1080p` or `4K`** before starting the final render. Run `deliver(slug, cutHash, resolution="1080p"|"4k")` directly from the approved `cutHash` (for films over ~1 minute, run `deliver` in the background via `scripts/mcp-call.ts` — see Section 6).
+7. **MANDATORY fast low-res `draft` cut & user review.** Always run `cut(slug, mode="draft")` first (640px max / half-size, 16 samples). **Never skip straight to `final` or `deliver`** (`cut(mode="final")` refuses to run unless the latest draft cut matches the current project files, and `deliver` requires a recorded approval of the exact draft, resolution and profile; re-cut `draft` after every edit). Share the returned `studioUrl` and filmstrip frames, then address any Review Studio notes (`notes_list` -> edit targeted shot -> re-cut `draft` -> `notes_resolve`) until the user approves the rough cut.
+8. **Ask final resolution (`1080p` vs `4K`) & render final delivery.** Once the draft is approved, **explicitly ask the user whether they want final `1080p` or `4K`** before starting the final render. Only after their explicit choice, call `draft_approve(slug, cutHash, resolution, profile, userConfirmed=true)`. Run `deliver(slug, cutHash, resolution="1080p"|"4k")` directly from the approved `cutHash` (for films over ~1 minute, run `deliver` in the background via `scripts/mcp-call.ts` — see Section 6).
 9. **Offer to save as a reusable template.** Once the rough draft (step 7) or final `1080p`/`4K` delivery (step 8) is approved, ask the user whether they want to save the film's presentation style, fonts, colors, Blender visualization/lookdev, overlays, voice, and scripting style as a reusable template via `template_save` so it can seed future videos in the series.
 
 **Voices.** Pass `voiceId` to `audio_generate` every time. Without it, ElevenLabs silently uses George. These are ElevenLabs premade voices:
@@ -187,7 +194,7 @@ It is synchronous and passes `hyperframes check`. Prefer it for any equation tha
   The compositor renders the scene at the timeline's resolution and fps (half size in draft cuts). It holds the last frame if the animation is shorter than `durationSec` and trims it if longer, then caches it like any shot.
   - LaTeX is optional. `npm run doctor` reports whether `latex` is on `PATH`. If it is not, use `Text` / `MarkupText` / `DecimalNumber`, not `MathTex` / `Tex`, and put formulas in a KaTeX overlay or ask the user to install LaTeX (MiKTeX on Windows, TeX Live or MacTeX on macOS, TeX Live on Linux).
   - Match the film's palette with hex colors (`color="#46e6ff"`), and keep text above ~30 px font size.
-  - Check the scene before cutting (there is no Manim still tool in the MCP server). From the project folder, run `<repo>/.tools/manim-venv/Scripts/python -m manim render -s -ql shots/<file>.py [SceneName]` (`bin/python` on macOS/Linux). It writes the last frame as a PNG under `media/images/`; inspect it, then delete `media/`.
+  - Check the scene with `manim_preview` before cutting. For a CLI alternative, use the following procedure. From the project folder, run `<repo>/.tools/manim-venv/Scripts/python -m manim render -s -ql shots/<file>.py [SceneName]` (`bin/python` on macOS/Linux). It writes the last frame as a PNG under `media/images/`; inspect it, then delete `media/`.
   - A file with several `Scene` classes needs `"scene"` on the clip; the cut fails with the list of names otherwise. Scenes run from the project folder, so `from assets import palette` works, and edits to imported `assets/*.py` re-render the clip.
 
   ```json
@@ -231,26 +238,17 @@ Never cut blindly:
 3. **Look:** `blender_still` (1–3 frames) or `hyperframes_check` (lint + check + snapshots) — inspect every returned PNG before cutting. `blender_still` accepts at most 3 frames per call, so use several calls for a long shot: check the start, the end and every narration beat. Repeat after every camera or layout edit, because labels that fit before can leave the frame.
 4. **Cut & Review (draft first!):** Always run `cut(slug, mode="draft")` first for fast low-res review (unless an explicit `animatic` precedes it), share the returned `studioUrl`, and inspect the 4 filmstrip frames. Inspect every `review.sheets` PNG (one row per shot, start/middle/end) and read `review.reportPath`. Check flagged ranges in the MP4 at the reported zero-based frames divided by fps. If `review.error` is set, inspect each shot manually. The scan is advisory and user approval is still required.
 5. **Notes Loop:** Call `notes_list` -> inspect both `[annotatedFullFramePng, croppedRegionPng]` -> optionally `version_blame` -> edit ONLY targeted shot/asset -> `blender_still` -> `cut(mode="draft")` -> `notes_resolve`.
-6. **Ask Resolution & Deliver (`1080p` vs `4K`):** Once the draft is approved, **ask the user whether they want `1080p` or `4k`**, then run `deliver(slug, cutHash, resolution="1080p"|"4k")` from the approved Git hash. The delivery keeps the timeline's own aspect ratio, fitted inside 1920x1080 / 3840x2160 (upright for portrait); only 16:9, 9:16 and 1:1 use HyperFrames resolution presets, other shapes render overlays at their composition size and scale them to the frame. `cutHash` and other version refs accept ancestry forms such as `HEAD~1`.
+6. **Ask Resolution & Deliver (`1080p` vs `4K`):** Once the draft is approved, **ask the user whether they want `1080p` or `4k`**, then record their choice using `draft_approve` and run `deliver(slug, cutHash, resolution="1080p"|"4k")` from the approved Git hash. The delivery keeps the timeline's own aspect ratio, fitted inside 1920x1080 / 3840x2160 (upright for portrait); only 16:9, 9:16 and 1:1 use HyperFrames resolution presets, other shapes render overlays at their composition size and scale them to the frame. `cutHash` and other version refs accept ancestry forms such as `HEAD~1`.
 7. **Save Series Theme (ask user):** After rough draft or final delivery approval, ask if the user wants to save this film's style via `template_save`.
 
 **Blender pitfall:** `bpy.ops.object.transform_apply(scale=True)` also applies location and rotation, which moves the object's origin to the world origin and breaks later moves and scale animation. Always write `transform_apply(location=False, rotation=False, scale=True)`. If `blender_describe` shows correct locations but the still is wrong, look for this first.
 
-**Long renders:** a final `1080p`/`4k` delivery or `final` cut can take hours (one 5-minute 1080p EEVEE film with 32 samples took 128 minutes), longer than the 600-second tool timeout in the README. For anything over about a minute of 3D footage, run `deliver` (or `cut`) from the repo root as a background shell command instead of an MCP tool call. `scripts/mcp-call.ts` waits up to 6 hours and accepts a JSON arguments file directly (cross-platform):
+## 7. Linked editing and durable jobs
 
-Write `projects/<slug>/.montage/tmp/deliver-args.json` (`{"slug":"<slug>","cutHash":"<draftHash>","resolution":"1080p"}` or `"4k"`, or `cut-args.json` with `{"slug":"<slug>","mode":"draft","message":"v1"}`), then run:
+Read [the production guide](../../PRODUCTION.md) and [linked timing reference](../../LINKED_EDITING.md). Start existing projects with `project_status`. For a new project still use template_list and the sample approval procedure above. Render a single approved recording per linked shot. Use `recording_info` for duration and digest, then align words. Use stable word IDs, including separate IDs for repeated words. Never invent timings. Keep continuous recordings absolute unless the user approves segmentation.
 
-```bash
-# macOS / Linux / Git Bash:
-npx tsx scripts/mcp-call.ts deliver projects/<slug>/.montage/tmp/deliver-args.json > projects/<slug>/.montage/tmp/deliver.log 2>&1
-```
-
-```powershell
-# Windows PowerShell:
-npx tsx scripts/mcp-call.ts deliver projects/<slug>/.montage/tmp/deliver-args.json *> projects/<slug>/.montage/tmp/deliver.log
-```
-
-- Run only one cut at a time, and no `blender_still` while it runs, because they share one Blender worker.
-- `projects/<slug>/.montage/live-status.json` shows progress. The log ends with `"ok": true` and the `cutHash`.
-- A re-cut renders only changed shots. Deleting `.montage/cache` forces every shot to render again, and editing a shared `assets/*.py` re-renders every shot that imports it.
-- After the cut, look at frames from every shot in the MP4, including the first and last. The 4 filmstrip frames do not cover the film.
+- Use `npm run story -- SLUG` and the Studio storyboard for intent, takes and entities. Use `helpers.direction` for framing, `helpers.staging` for assembly, camera and viseme controls, and `helpers.performance` for acting. Use `packs/motion.js` with a local GSAP copy for 2D motion.
+- Use `plan_edit`, inspect shifts, then `apply_edit` with the same revision. Resolve conflicts before cutting. Inspect every changed shot and cue. Use `preview_range` and `compare_cuts` on rendered cuts. Record an advisory as resolved only after checking the image and audio.
+- Prefer `job_submit({slug})` for a long draft. Monitor with `job_status` and pause, resume, cancel or retry using `job_control`. After completion inspect `review_cut`, all sheets, and the Studio URL for the returned hash. Always obtain draft approval and the user's resolution choice.
+- Only then call `draft_approve` and `job_submit({slug,delivery:{cutHash,resolution,profile}})`. MCP and CLI jobs use the same renderer slot. Keep all inputs in project Git. On completion inspect the delivered video, mix, captions, exact edit and credits. `package_release` is local only. Use `retention_import` only on authorized data for that exact release.
+- For CLI usage or restart recovery see PRODUCTION.md. Never treat a successful technical test as user approval.

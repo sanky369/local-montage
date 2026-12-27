@@ -124,9 +124,9 @@ Connect the MCP server first (above): it supplies the production tools. Then sta
 
 - **Codex & Antigravity** discover the playbook automatically through `.agents/skills/local-montage` (or `AGENTS.md`). On Codex, you can also invoke it explicitly with `$local-montage`.
 - **Claude Code and other agents** pick up the playbook automatically via `CLAUDE.md` / `AGENTS.md` in the repo root (or you can point any agent at `skills/local-montage/SKILL.md` directly).
-- **Windows:** `.agents/skills/local-montage` is a symlink. Even if Git checks it out as a plain text file, `AGENTS.md` and `CLAUDE.md` still direct agents to `skills/local-montage/SKILL.md` (or enable Developer Mode, run `git config core.symlinks true`, and check out the symlink again).
+- The workspace skill entry is a regular Markdown file on Windows and macOS. Run `npm run skills:sync` to install the complete playbook in the current user’s Codex, Claude Code and Antigravity skill folders. Run `npm run skills:sync -- --check` to verify the copies. Open a new client session after installation.
 
-A final render can exceed the 600-second tool timeout above. The agent always cuts a fast low-res `draft` first for your review in Review Studio, then asks whether you want final `1080p` or `4K` delivery (using background `scripts/mcp-call.ts` for long renders).
+A final render can exceed the 600-second tool timeout above. The agent always cuts a fast low-res `draft` first for your review in Review Studio, then asks whether you want final `1080p` or `4K` delivery and records the exact choice via `draft_approve`. Use `job_submit` for long renders. See [linked editing and release workflow](LINKED_EDITING.md).
 
 See [Production tools](PRODUCTION.md) for camera auditions, persistent jobs, storyboards, effects, interactive review and shared draft rendering.
 

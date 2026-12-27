@@ -70,6 +70,7 @@ export async function renderManim(
     durationSec: number;
     transparent: boolean;
     mode: 'animatic' | 'draft' | 'final';
+    events?:unknown;
     scene?: string;
     /** Project root: the working directory, and on PYTHONPATH so scenes can `from assets import ...` */
     projectDir?: string;
@@ -102,7 +103,7 @@ export async function renderManim(
   }
 
   // Draft/animatic cuts render at half size; the compositor scales clips to the frame anyway
-  const scale = opts.mode === 'final' ? 1 : 0.5;
+  const scale = opts.mode === 'final' ? 1 : Math.min(0.5,640/Math.max(opts.width,opts.height));
   const w = Math.max(2, Math.round((opts.width * scale) / 2) * 2);
   const h = Math.max(2, Math.round((opts.height * scale) / 2) * 2);
   const format = opts.transparent ? 'webm' : 'mp4';
@@ -123,6 +124,7 @@ export async function renderManim(
       ...(opts.transparent ? ['--transparent'] : []),
     ];
     const env = buildAugmentedEnv();
+    env.MONTAGE_EVENTS=JSON.stringify(opts.events??[]);
     env.PYTHONPATH = [projectDir, env.PYTHONPATH].filter(Boolean).join(path.delimiter);
     const run = await runNoStdin(python, args, { cwd: projectDir, env, timeoutMs: 1_800_000 });
     if (run.code !== 0) {

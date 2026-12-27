@@ -1,3 +1,4 @@
+import {registerProductionTools} from './tools/production.js';
 import { McpServer } from '@modelcontextprotocol/server';
 import { registerAudioTools } from './tools/audio.js';
 import { registerInspectTools } from './tools/inspect.js';
@@ -20,6 +21,7 @@ export function createMontageMcpServer(): McpServer {
     },
   );
 
+  registerProductionTools(server);
   registerProjectTools(server);
   registerTemplateTools(server);
   registerInspectTools(server);

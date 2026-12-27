@@ -3,6 +3,49 @@ import json
 from pathlib import Path
 from contextlib import contextmanager
 import bpy
+from mathutils import Vector
+
+
+def sample_mask(scene, width):
+    """Opaque mesh first hits. Each row stores runs of [length, id, depth in mm]."""
+    camera = scene.camera
+    if camera.data.type not in ("PERSP", "ORTHO") or not 8 <= width <= 512:
+        raise ValueError("Use perspective/orthographic and montage_mask_width 8..512")
+    render = scene.render
+    height = max(1, round(width * render.resolution_y * render.pixel_aspect_y /
+                          (render.resolution_x * render.pixel_aspect_x)))
+    if height * width > 524288:
+        raise ValueError("Mask exceeds sample budget")
+    graph = bpy.context.evaluated_depsgraph_get()
+    matrix = camera.matrix_world.normalized()
+    inv = matrix.inverted()
+    corners = camera.data.view_frame(scene=scene)
+    left, right = min(v.x for v in corners), max(v.x for v in corners)
+    bottom, top = min(v.y for v in corners), max(v.y for v in corners)
+    rows, bounds = [], {}
+    for y in range(height):
+        row = []
+        for x in range(width):
+            p = Vector((left+(right-left)*(x+.5)/width, top-(top-bottom)*(y+.5)/height, corners[0].z))
+            v = p / -p.z if camera.data.type == "PERSP" else Vector((0,0,-1))
+            origin = Vector((0,0,0)) if camera.data.type == "PERSP" else Vector((p.x,p.y,0))
+            start = camera.data.clip_start
+            ray = matrix.to_3x3() @ v
+            hit, loc, _, _, obj, _ = scene.ray_cast(graph, matrix @ (origin + start*v),
+                ray.normalized(), distance=(camera.data.clip_end-start)*ray.length)
+            key = obj.get("montage_id", "") if hit else None
+            depth = round(-1000*(inv @ loc).z) if hit else 0
+            if key:
+                box = bounds.setdefault(key, [key, 1, 1, 0, 0, depth/1000])
+                box[1:] = [min(box[1],x/width), min(box[2],y/height),
+                           max(box[3],(x+1)/width), max(box[4],(y+1)/height), min(box[5],depth/1000)]
+            if row and row[-1][1:] == [key, depth]:
+                row[-1][0] += 1
+            else:
+                row.append([1, key, depth])
+        rows.append(row)
+    return rows, list(bounds.values())
+
 from introspect import _world_bbox_corners, _frustum_visibility
 
 
@@ -14,7 +57,18 @@ def track(scene, directory):
         return
     out = Path(directory) / "picks.json"
     data = json.loads(out.read_text()) if out.exists() else {}
+    masks = out.with_name("masks.json")
+    frames = json.loads(masks.read_text()) if masks.exists() else {}
+    width = int(scene.get("montage_mask_width", 0))
+    errors = []
     def record(sc, *args):
+        if width:
+            try:
+                frames[str(sc.frame_current)], visible = sample_mask(sc, width)
+                data[str(sc.frame_current)] = sorted(visible, key=lambda b:b[-1])
+            except Exception as exc:
+                errors.append(exc)
+            return
         boxes = []
         for obj in entities:
             if obj.hide_render:
@@ -24,9 +78,18 @@ def track(scene, directory):
             if b and vis["in_frame"] in ("partial","full"):
                 boxes.append([obj["montage_id"],b["min_x"],1-b["max_y"],b["max_x"],1-b["min_y"],b["min_z"]])
         data[str(sc.frame_current)] = sorted(boxes,key=lambda b:b[-1])
-    bpy.app.handlers.render_pre.append(record)
+    yield
+    # Animation render callbacks can see a stale viewport dependency graph.
+    # Explicit evaluation also rebuilds missing tracks for resumed PNGs.
+    original = scene.frame_current
     try:
-        yield
+        for frame in range(scene.frame_start, scene.frame_end + 1):
+            scene.frame_set(frame)
+            record(scene)
+            if errors:
+                raise errors[0]
     finally:
-        bpy.app.handlers.render_pre.remove(record)
-        out.write_text(json.dumps(data))
+        scene.frame_set(original)
+    if width:
+        masks.write_text(json.dumps(frames, separators=(',',':')))
+    out.write_text(json.dumps(data))

@@ -5,3 +5,6 @@ export * from './ffmpeg.js';
 export * from './audio.js';
 export * from './versioning.js';
 export * from './pipeline.js';
+export * from './manim.js';
+export * from './edit.js';
+export * from './approval.js';

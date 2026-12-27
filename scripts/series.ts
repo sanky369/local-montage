@@ -22,11 +22,18 @@ for(const episode of episodes){
   story.brief=episode.title;
   for(const shot of story.shots){
     shot.stage='planned';
-    const text=episode.transcripts[shot.id]??shot.transcript;
+    const text=episode.transcripts[shot.id]??t.script?.lines.find(l=>l.shot===shot.id)?.text??shot.transcript;
     if(text && !Object.hasOwn(episode.translations,text)) throw Error('Missing translation: '+text);
     shot.transcript=episode.translations[text]??'';
   }
-  t.tracks.video=planStory(t,story).video;
+  // Preserve the source layout for subtitle review, never reuse source-language alignment.
+  if(t.script){
+    const {resolveEdit}=await import('@local-montage/compositor');
+    const original=resolveEdit(t,story).timeline;
+    t.tracks=original.tracks;
+    t.cues=original.cues;
+    delete t.script;
+  }else t.tracks.video=planStory(t,story).video;
   const layout=computeTimelineLayout(t);
   const cues=layout.videoIntervals.map((v,i)=>story.shots[i].transcript?
     stamp(v.startSec)+' --> '+stamp(Math.min(v.endSec,layout.videoIntervals[i+1]?.startSec??v.endSec))+'\n'+story.shots[i].transcript:'').filter(Boolean);

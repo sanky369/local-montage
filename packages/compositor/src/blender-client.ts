@@ -297,6 +297,7 @@ export class BlenderClient {
   }
 
   async describe(params: {
+    params?:Record<string,unknown>;
     scriptPath?: string;
     source?: string;
     shotId?: string;
@@ -308,6 +309,7 @@ export class BlenderClient {
     fps?: number;
   }) {
     return this.post('/describe', {
+      params: params.params,
       script_path: params.scriptPath,
       source: params.source,
       shot_id: params.shotId,
@@ -321,14 +323,18 @@ export class BlenderClient {
   }
 
   async astDeps(scriptPath: string, projectDir: string): Promise<string[]> {
-    const res = await this.post<{ ok: true; files: string[] }>('/ast_deps', {
+    return (await this.dependencyGraph(scriptPath,projectDir)).files;
+  }
+  async dependencyGraph(scriptPath:string,projectDir:string){
+    const res = await this.post<{ ok: true; files: string[]; helpers?:string[]|null }>('/ast_deps', {
       script_path: scriptPath,
       project_dir: projectDir,
     });
-    return res.files || [];
+    return res;
   }
 
   async still(params: {
+    params?:Record<string,unknown>;
     scriptPath?: string;
     source?: string;
     shotId?: string;
@@ -350,6 +356,7 @@ export class BlenderClient {
       render_profile: any;
       elapsed_ms: number;
     }>('/still', {
+      params: params.params,
       script_path: params.scriptPath,
       source: params.source,
       shot_id: params.shotId,
@@ -368,6 +375,7 @@ export class BlenderClient {
   }
 
   async render(params: {
+    params?:Record<string,unknown>;
     scriptPath?: string;
     source?: string;
     shotId?: string;
@@ -394,6 +402,7 @@ export class BlenderClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           async: true,
+          params:params.params,
           resume: params.resume,
           script_path: params.scriptPath,
           source: params.source,

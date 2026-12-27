@@ -138,6 +138,7 @@ animation.smooth_camera_dolly(cam, (3.0, -3.0, 1.4), (2.2, -2.2, 1.1), m, 1, 48)
     );
     assert.deepEqual(resolved.resolvedIds, [noteJson.note.id]);
 
+    await call('draft_approve',{slug:SLUG,cutHash:cutDraft.cutHash,resolution:'1080p',userConfirmed:true});
     const delivered = parseJson(
       await call('deliver', { slug: SLUG, cutHash: cutDraft.cutHash, resolution: '1080p' }),
     );

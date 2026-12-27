@@ -1,3 +1,4 @@
+import {resolveEdit} from '@local-montage/compositor';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { StorySchema, TimelineSchema, newStory, planStory } from '@local-montage/shared';
@@ -316,7 +317,7 @@ export async function startStudioServer(port = 4320, host = '127.0.0.1') {
           sendJson(res,409,{error:'Storyboard changed on disk. Reload before editing.'}); return;
         }
         const story = payload ? StorySchema.parse(payload.story) : current;
-        const {warnings} = planStory(timeline,story);
+        const {warnings,shots,events,captions} = resolveEdit(timeline,story);
         if (payload) {
           for (const s of story.shots) {
             const prev = current.shots.find(t=>t.id===s.id)!;
@@ -327,7 +328,8 @@ export async function startStudioServer(port = 4320, host = '127.0.0.1') {
           fs.writeFileSync(file+'.tmp', JSON.stringify(story,null,2));
           fs.renameSync(file+'.tmp',file);
         }
-        sendJson(res,200,{story,revision:revision(story),warnings,
+        sendJson(res,200,{story,revision:revision(story),warnings,shots,events,captions,
+          cutEdit:read(path.join(cut,'edit.json')),
           qa:read(path.join(cut,'review/review.json')), picks:read(path.join(cut,'picks.json'))??[]});
         return;
       }

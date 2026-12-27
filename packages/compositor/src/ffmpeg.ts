@@ -56,9 +56,10 @@ function buildAtempoChain(tempo: number): string[] {
   return filters;
 }
 
-export async function runFfmpeg(args: string[]): Promise<{ stdout: string; stderr: string }> {
+export async function runFfmpeg(args: string[], cwd?:string): Promise<{ stdout: string; stderr: string }> {
   const bin = getFfmpeg();
   const { stdout, stderr } = await execFileAsync(bin, args, {
+    cwd,
     env: buildAugmentedEnv(),
     maxBuffer: 16 * 1024 * 1024,
   });
@@ -146,6 +147,7 @@ export async function probeMedia(filePath: string): Promise<MediaProbe> {
 
 export async function pngSequenceToVideo(opts: {
   frameDir: string;
+  master?:boolean;
   fps: number;
   outPath: string;
   transparent?: boolean;
@@ -155,6 +157,11 @@ export async function pngSequenceToVideo(opts: {
   const pattern = path.join(opts.frameDir, 'frame_%04d.png');
   const startNum = String(opts.startNumber ?? 1);
 
+  if(opts.master){
+    await runFfmpeg(['-y','-framerate',String(opts.fps),'-start_number',startNum,'-i',pattern,
+      '-c:v','prores_ks','-profile:v','4','-pix_fmt',opts.transparent?'yuva444p10le':'yuv444p10le',opts.outPath]);
+    return opts.outPath;
+  }
   if (opts.transparent) {
     await runFfmpeg([
       '-y',
@@ -429,6 +436,7 @@ export async function compileTimelineToMp4(opts: {
   audioSampleRate: number;
   videos: ResolvedVideoInput[];
   profile?: 'web' | 'prores' | 'dnxhr';
+  stemDir?: string;
   designSize?: { width: number; height: number };
   overlays: ResolvedOverlayInput[];
   audios: ResolvedAudioInput[];
@@ -443,6 +451,9 @@ export async function compileTimelineToMp4(opts: {
   const encoder = await selectBestVideoEncoder();
 
   const inputs: string[] = [];
+  const master=opts.profile&&opts.profile!=='web';
+  const baseFormat=master?'yuv422p10le':'yuv420p';
+  const alphaFormat=master?'yuva422p10le':'yuva420p';
   const filterParts: string[] = [];
   let inputIdx = 0;
 
@@ -470,7 +481,7 @@ export async function compileTimelineToMp4(opts: {
 
     const label = `vbase${i}`;
     filterParts.push(
-      `[${inputIdx}:v]fps=${opts.fps},settb=1/${opts.fps},scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease,pad=${opts.width}:${opts.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,setpts=PTS-STARTPTS[${label}]`,
+      `[${inputIdx}:v]fps=${opts.fps},settb=1/${opts.fps},scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease,pad=${opts.width}:${opts.height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=${baseFormat},setpts=PTS-STARTPTS[${label}]`,
     );
     baseLabels.push(`[${label}]`);
     baseDurations.push(v.durationSec);
@@ -516,7 +527,7 @@ export async function compileTimelineToMp4(opts: {
 
   // 3. Apply transparent overlays (preserve native size unless larger than canvas; validate x/y)
   if (opts.overlays.length > 0) {
-    filterParts.push(`${currentVideoLabel}format=yuva420p[vmain0]`);
+    filterParts.push(`${currentVideoLabel}format=${alphaFormat}[vmain0]`);
     let prevMain = '[vmain0]';
 
     for (let i = 0; i < opts.overlays.length; i++) {
@@ -551,23 +562,25 @@ export async function compileTimelineToMp4(opts: {
           ? `scale=${opts.width}:${opts.height}:force_original_aspect_ratio=decrease`
           : `scale='max(1,min(iw*${sx},${opts.width}))':'max(1,min(ih*${sy},${opts.height}))':force_original_aspect_ratio=decrease`;
       filterParts.push(
-        `[${inputIdx}:v]fps=${opts.fps},${ovScale},format=yuva420p${alphaFilter},setpts=PTS-STARTPTS+${ov.startSec.toFixed(4)}/TB[${ovLabel}]`,
+        `[${inputIdx}:v]fps=${opts.fps},${ovScale},format=${alphaFormat}${alphaFilter},setpts=PTS-STARTPTS+${ov.startSec.toFixed(4)}/TB[${ovLabel}]`,
       );
 
       const nextMain = `[vov${i}]`;
       const endSec = ov.startSec + ov.durationSec;
       filterParts.push(
-        `${prevMain}[${ovLabel}]overlay=x=${safeX}:y=${safeY}:enable='between(t,${ov.startSec.toFixed(4)},${endSec.toFixed(4)})':eof_action=pass${nextMain}`,
+        `${prevMain}[${ovLabel}]overlay=${master?'format=yuv422p10:':''}x=${safeX}:y=${safeY}:enable='between(t,${ov.startSec.toFixed(4)},${endSec.toFixed(4)})':eof_action=pass${nextMain}`,
       );
       prevMain = nextMain;
       inputIdx++;
     }
 
-    filterParts.push(`${prevMain}format=yuv420p[vfinal]`);
+    filterParts.push(`${prevMain}format=${baseFormat}[vfinal]`);
     currentVideoLabel = '[vfinal]';
   }
 
   // 4. Audio mixing (stereo 48kHz normalization, multi-stage atempo, padded sidechain ducking, loudnorm)
+  const stemOutputs:string[]=[];
+  const stemGroups=new Map<string,string[]>();
   let finalAudioLabel: string;
   if (opts.audios.length > 0) {
     const voiceLabels: string[] = [];
@@ -618,14 +631,19 @@ export async function compileTimelineToMp4(opts: {
         chain.push(`afade=t=out:st=${outStart.toFixed(4)}:d=${a.fadeOutSec.toFixed(4)}`);
       }
 
-      const delayMs = Math.max(0, Math.round(a.startSec * 1000));
-      if (delayMs > 0) {
-        chain.push(`adelay=${delayMs}:all=1`);
+      const delaySamples = Math.max(0, Math.round(a.startSec * opts.audioSampleRate));
+      if (delaySamples > 0) {
+        chain.push(`adelay=${delaySamples}S:all=1`);
       }
       chain.push(`aformat=sample_rates=${opts.audioSampleRate}:channel_layouts=stereo`);
 
       const label = `[a_${i}]`;
-      filterParts.push(`[${inputIdx}:a]${chain.join(',')}${label}`);
+      if(opts.stemDir){
+        const stem='[stem_in_'+i+']';
+        const group=stemGroups.get(a.type)??[];
+        stemGroups.set(a.type,[...group,stem]);
+        filterParts.push(`[${inputIdx}:a]${chain.join(',')},asplit=2${label}${stem}`);
+      }else filterParts.push(`[${inputIdx}:a]${chain.join(',')}${label}`);
 
       if (a.type === 'voice') {
         voiceLabels.push(label);
@@ -637,6 +655,15 @@ export async function compileTimelineToMp4(opts: {
       inputIdx++;
     }
 
+    if(opts.stemDir){
+      fs.mkdirSync(opts.stemDir,{recursive:true});
+      for(const [type,labels] of stemGroups){
+        const output='[stem_'+type+']';
+        const combine=labels.length===1?'':'amix=inputs='+labels.length+':normalize=0,';
+        filterParts.push(labels.join('')+combine+'apad=whole_dur='+totalDuration+',atrim=0:'+totalDuration+output);
+        stemOutputs.push('-map',output,'-c:a','pcm_f32le',path.join(opts.stemDir,type+'.wav'));
+      }
+    }
     const mixInputs: string[] = [];
 
     if (voiceLabels.length > 0 && duckedLabels.length > 0) {
@@ -685,7 +712,7 @@ export async function compileTimelineToMp4(opts: {
         ? ['-c:v', 'h264_videotoolbox', '-q:v', '75']
         : ['-c:v', 'libx264', '-crf', crfOrCq, '-preset', 'fast'];
 
-  const master = opts.profile && opts.profile !== 'web';
+
   const videoArgs = opts.profile==='prores' ? ['-c:v','prores_ks','-profile:v','3'] :
     opts.profile==='dnxhr' ? ['-c:v','dnxhd','-profile:v','dnxhr_hqx'] : encArgs;
   const cmdArgs = [
@@ -714,6 +741,7 @@ export async function compileTimelineToMp4(opts: {
     '-movflags',
     '+faststart',
     opts.outPath,
+    ...stemOutputs,
   ];
 
   await runFfmpeg(cmdArgs);
@@ -724,4 +752,13 @@ export async function compileTimelineToMp4(opts: {
     durationSec: probed.durationSec,
     encoder: videoArgs[1],
   };
+}
+
+export async function measureMix(file:string){
+  const {stderr}=await runFfmpeg(['-hide_banner','-nostdin','-nostats','-i',file,'-map','0:a:0',
+    '-af','ebur128=peak=true:framelog=verbose','-f','null','-']);
+  const summary=stderr.slice(stderr.lastIndexOf('Summary:'));
+  const integrated=/I:\s*([-\d.]+) LUFS/.exec(summary);
+  const peak=/Peak:\s*([-\d.]+) dBFS/.exec(summary);
+  return {integratedLUFS:integrated?Number(integrated[1]):null,truePeakDb:peak?Number(peak[1]):null};
 }

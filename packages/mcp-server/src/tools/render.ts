@@ -1,8 +1,9 @@
+import path from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { getStudioUrl } from '@local-montage/shared';
 import {
-  changedPathsSinceCut,
+  approveDraft,changedPathsSinceCut,
   deliverCut,
   findLatestCut,
   getCutManifestForRef,
@@ -18,6 +19,14 @@ import {
 } from '../helpers.js';
 
 export function registerRenderTools(server: McpServer): void {
+  server.registerTool('draft_approve',{
+    description:'Only after explicit user approval of this draft and delivery choice. Record the exact hash, resolution and profile.',
+    inputSchema:z.object({slug:z.string(),cutHash:z.string(),resolution:z.enum(['1080p','4k']),profile:z.enum(['web','prores','dnxhr']).default('web'),userConfirmed:z.literal(true)})
+  },async args=>{
+    const t=Date.now();
+    try{return okResult({ok:true,...approveDraft(resolveExistingProjectDir(args.slug),args.cutHash,args.resolution,args.profile)});}
+    catch(e){return errResult('draft_approve',e,t);}
+  });
   server.registerTool(
     'cut',
     {
@@ -26,11 +35,6 @@ export function registerRenderTools(server: McpServer): void {
         slug: z.string(),
         mode: z.enum(['animatic', 'draft', 'final']).default('draft'),
         message: z.string().default('render cut'),
-        allowSkipDraft: z
-          .boolean()
-          .optional()
-          .default(false)
-          .describe('Emergency override only when the user explicitly asks to skip draft review'),
       }),
     },
     async (args, ctx: any) => {
@@ -38,7 +42,7 @@ export function registerRenderTools(server: McpServer): void {
       try {
         const dir = resolveExistingProjectDir(args.slug);
 
-        if (args.mode === 'final' && !args.allowSkipDraft) {
+        if (args.mode === 'final') {
           const hint =
             'Call cut(slug, mode="draft") first, share studioUrl for approval, then ask the user whether they want final 1080p or 4K.';
           const draft = findLatestCut(dir, ['draft']);
@@ -98,7 +102,7 @@ export function registerRenderTools(server: McpServer): void {
 
         const nextStepHint =
           args.mode === 'draft'
-            ? "Inspect review.sheets and review.reportPath for every shot and flagged frame range. Share studioUrl and filmstrip with the user to review this fast low-res draft. Once approved, ask the user: (1) whether they want final 1080p or 4K delivery (then call deliver with that resolution), and (2) whether to save this film's style as a reusable template via template_save."
+            ? "Inspect review.sheets and review.reportPath for every shot and flagged frame range. Share studioUrl and filmstrip with the user to review this fast low-res draft. Once approved, ask the user: (1) whether they want final 1080p or 4K delivery (then call deliver with that resolution), and (2) whether to save this film's style. Record the confirmed selection via draft_approve before deliver."
             : args.mode === 'final'
               ? "Final cut complete. Ask the user if they want to save this film's design theme (colors, fonts, Blender lookdev, voice, explaining style) as a reusable template via template_save for future videos in this series."
               : undefined;
@@ -139,32 +143,14 @@ export function registerRenderTools(server: McpServer): void {
         profile: z.enum(['web','prores','dnxhr']).default('web'),
         resolution: z.enum(['1080p', '4k']).describe('Required: ask the user whether they want final 1080p or 4k delivery before calling deliver'),
         outPath: z.string().optional().describe('Optional relative output path inside project/deliveries/'),
-        allowSkipDraft: z
-          .boolean()
-          .optional()
-          .default(false)
-          .describe('Emergency override only when the user explicitly asks to deliver a commit that was never reviewed as a draft cut'),
       }),
     },
     async (args) => {
       const t0 = Date.now();
       try {
         const dir = resolveExistingProjectDir(args.slug);
-        const safeOut = args.outPath ? resolveContainedPath(dir, args.outPath) : undefined;
-
-        if (!args.allowSkipDraft) {
-          const reviewed = getCutManifestForRef(dir, args.cutHash);
-          if (!reviewed || (reviewed.mode !== 'draft' && reviewed.mode !== 'final')) {
-            return errResult(
-              'deliver',
-              new Error(
-                `Draft review required before delivery: "${args.cutHash}" is ${reviewed ? `an ${reviewed.mode} cut` : 'not a rendered cut'}, not a reviewed draft. Deliver from the cutHash returned by cut(mode="draft") once the user has approved it.`,
-              ),
-              t0,
-              'Call cut(slug, mode="draft"), share studioUrl for approval, then call deliver with that cutHash and the resolution the user chose.',
-            );
-          }
-        }
+        const safeOut = args.outPath ? resolveContainedPath(path.join(dir,'deliveries'),
+          args.outPath.replace(/^deliveries[\\/]/,'')) : undefined;
 
         const res = await deliverCut({
           projectDir: dir,

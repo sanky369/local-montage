@@ -1,9 +1,10 @@
+import {withRenderSlot,readEdit,renderManim,extractFramePng} from '@local-montage/compositor';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import {
-  hfCheck,
+  hfCheck,withComposition,
   hfLint,
   hfRenderTexture,
   hfSnapshot,
@@ -20,6 +21,32 @@ import {
 } from '../helpers.js';
 
 export function registerInspectTools(server: McpServer): void {
+  server.registerTool('manim_preview',{
+    description:'Render a local Manim proxy and inspect selected zero-based frames before cutting.',
+    inputSchema:z.object({slug:z.string(),shotPath:z.string(),shotId:z.string().optional(),scene:z.string().optional(),
+      durationSec:z.number().positive(),frames:z.array(z.number().int().nonnegative()).min(1).max(6)})
+  },async args=>{
+    const start=Date.now();
+    try{
+      const dir=resolveExistingProjectDir(args.slug);
+      const {width,height,fps}=readProjectConfig(dir);
+      if(args.frames.some(f=>f>=Math.round(args.durationSec*fps)))throw Error('Frame outside scene duration');
+      const folder=path.join(dir,'.montage/tmp','manim-preview-'+start);
+      fs.mkdirSync(folder,{recursive:true});
+      const outPath=path.join(folder,'preview.mp4');
+      const result=await withRenderSlot(()=>renderManim(resolveContainedPath(dir,args.shotPath),{
+        outPath,width,height,fps,durationSec:args.durationSec,projectDir:dir,transparent:false,
+        events:args.shotId?readEdit(dir).events[args.shotId]:undefined,scene:args.scene,mode:'draft'
+      }));
+      const images:McpContentBlock[]=[];
+      for(const f of args.frames){
+        const png=await extractFramePng(outPath,f/fps,path.join(folder,f+'.png'));
+        const block=await pngToPreviewImageBlock(png);
+        if(block)images.push(block);
+      }
+      return okResult({ok:true,...result,frames:args.frames},images);
+    }catch(e){return errResult('manim_preview',e,start);}
+  });
   server.registerTool(
     'worker_health',
     {
@@ -59,8 +86,9 @@ export function registerInspectTools(server: McpServer): void {
         const dir = resolveExistingProjectDir(args.slug);
         const cfg = readProjectConfig(dir);
         const scriptPath = args.shotPath ? resolveContainedPath(dir, args.shotPath) : undefined;
-        const res = await sharedBlenderClient.describe({
+        const res = await withRenderSlot(()=>sharedBlenderClient.describe({
           scriptPath,
+          params:args.shotId?{events:readEdit(dir).events[args.shotId]??[]}:undefined,
           shotId: args.shotId || args.shotPath,
           projectDir: dir,
           clean: args.clean,
@@ -68,7 +96,7 @@ export function registerInspectTools(server: McpServer): void {
           width: cfg.width,
           height: cfg.height,
           fps: cfg.fps,
-        });
+        }));
         return okResult({
           ok: true,
           scene: res.scene,
@@ -104,8 +132,9 @@ export function registerInspectTools(server: McpServer): void {
         const scriptPath = resolveContainedPath(dir, args.shotPath);
         const outDir = path.join(dir, '.montage', 'tmp', 'stills', String(Date.now()));
 
-        const res = await sharedBlenderClient.still({
+        const res = await withRenderSlot(()=>sharedBlenderClient.still({
           scriptPath,
+          params:args.shotId?{events:readEdit(dir).events[args.shotId]??[]}:undefined,
           shotId: args.shotId || args.shotPath,
           projectDir: dir,
           clean: args.clean,
@@ -118,7 +147,7 @@ export function registerInspectTools(server: McpServer): void {
           samples: args.samples,
           outputDir: outDir,
           transparent: args.transparent,
-        });
+        }));
 
         const images: McpContentBlock[] = [];
         for (const p of res.paths) {
@@ -147,6 +176,7 @@ export function registerInspectTools(server: McpServer): void {
       description: 'Run HyperFrames lint + check --json + snapshot --at on a 2D HTML composition and return audit JSON plus inline PNG screenshots.',
       inputSchema: z.object({
         slug: z.string(),
+        shotId:z.string().optional(),
         compositionDir: z.string().describe('Relative path to HyperFrames shot directory inside project, e.g. shots/s02_title'),
         timestampsSec: z.array(z.number().nonnegative()).min(1).max(4).default([0.2, 1.0]),
         strict: z.boolean().default(false),
@@ -157,10 +187,15 @@ export function registerInspectTools(server: McpServer): void {
       try {
         const dir = resolveExistingProjectDir(args.slug);
         const compDir = resolveContainedPath(dir, args.compositionDir);
-        const lintRes = await hfLint(compDir);
-        const checkRes = await hfCheck(compDir, { strict: args.strict });
-        const snapDir = path.join(dir, '.montage', 'tmp', 'hf_snaps', String(Date.now()));
-        const snapRes = await hfSnapshot(compDir, args.timestampsSec, snapDir);
+        const {width,height,fps}=readProjectConfig(dir);
+        const events=args.shotId?readEdit(dir).events[args.shotId]:undefined;
+        const {lintRes,checkRes,snapRes}=await withComposition(dir,compDir,{width,height,fps,events},async comp=>{
+          const lintRes=await hfLint(comp);
+          const checkRes=await hfCheck(comp,{strict:args.strict});
+          const snapDir=path.join(dir,'.montage','tmp','hf_snaps',String(Date.now()));
+          const snapRes=await hfSnapshot(comp,args.timestampsSec,snapDir);
+          return {lintRes,checkRes,snapRes};
+        });
 
         const images: McpContentBlock[] = [];
         for (const p of snapRes.paths) {

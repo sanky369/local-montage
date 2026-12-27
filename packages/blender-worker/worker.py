@@ -22,6 +22,51 @@ from introspect import describe_scene
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 
 
+def _helper_dependencies(sources):
+    """Return reachable helper names, or None to conservatively include all."""
+    base = os.path.join(WORKER_DIR, "helpers")
+    pending = list(sources)
+    selected = set()
+
+    def include(name):
+        module = name.split(".")[0]
+        filename = module + ".py"
+        if filename not in selected and os.path.isfile(os.path.join(base, filename)):
+            selected.add(filename)
+            pending.append(os.path.join(base, filename))
+
+    for name in ("__init__", "story", "picking"):
+        include(name)
+    while pending:
+        filename = pending.pop()
+        with open(filename, encoding="utf-8-sig") as stream:
+            tree = ast.parse(stream.read(), filename=filename)
+        local = os.path.dirname(filename) == base
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                callee = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if callee in ("__import__", "import_module", "exec", "eval", "run_path"):
+                    return None
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "helpers":
+                        return None
+                    if alias.name.startswith("helpers."):
+                        include(alias.name[8:])
+            if isinstance(node, ast.ImportFrom):
+                name = node.module or ""
+                if name == "helpers" or (local and node.level and not name):
+                    for alias in node.names:
+                        if alias.name == "*":
+                            return None
+                        include(alias.name)
+                elif name.startswith("helpers."):
+                    include(name[8:])
+                elif local and node.level:
+                    include(name)
+    return sorted(selected)
+
+
 def _collect_ast_dependencies(entry_py_path: str, project_dir: str, visited: set[str] | None = None) -> list[str]:
     """Use Python's ast module to collect transitive local `assets` module imports."""
     if visited is None:
@@ -252,7 +297,7 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
         if not script_path or not project_dir:
             raise ValueError("script_path and project_dir are required")
         files = _collect_ast_dependencies(script_path, project_dir)
-        return 200, {"ok": True, "files": files, "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
+        return 200, {"ok": True, "files": files, "helpers": _helper_dependencies([script_path, *files]), "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
 
     if route == "/run":
         res = STATE.run_script(
@@ -330,6 +375,8 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "PNG"
+        if (body.get("params") or {}).get("master"):
+            scene.render.image_settings.color_depth = '16'
         scene.render.image_settings.color_mode = "RGBA" if body.get("transparent") else "RGB"
         if body.get("transparent"):
             scene.render.film_transparent = True
@@ -403,6 +450,8 @@ def _execute_task(route: str, body: dict) -> tuple[int, dict]:
         if hasattr(scene.render.image_settings, "media_type"):
             scene.render.image_settings.media_type = "IMAGE"
         scene.render.image_settings.file_format = "PNG"
+        if (body.get("params") or {}).get("master"):
+            scene.render.image_settings.color_depth = '16'
         scene.render.image_settings.color_mode = "RGBA" if body.get("transparent") else "RGB"
         if body.get("transparent"):
             scene.render.film_transparent = True

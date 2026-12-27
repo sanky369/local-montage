@@ -1,9 +1,11 @@
+import {fileDigest,checkRecording,readEdit,writeEdit,type LocalEvent} from './edit.js';
+import {requireApproval,withRenderSlot} from './approval.js';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  TimelineSchema, StorySchema, planStory,
+  TimelineSchema,
   type CutManifest,
   type LiveRenderEvent,
   type RenderMode,
@@ -21,7 +23,7 @@ import {
   getCacheDir,
 } from './cache.js';
 import {
-  compileTimelineToMp4,
+  compileTimelineToMp4,measureMix,
   extractFilmstrip,
   extractFramePng,
   pngSequenceToVideo,
@@ -30,11 +32,11 @@ import {
   type ResolvedOverlayInput,
   type ResolvedVideoInput,
 } from './ffmpeg.js';
-import { hfRender, hfRenderTexture } from './hyperframes.js';
+import { withComposition,hfRender, hfRenderTexture } from './hyperframes.js';
 import {
   commitCut, computeTimelineLayout,
   createCutWorktree,
-  ensureProjectGitRepo,
+  freezeCut, findLatestCut, changedPathsSinceCut, assertSamePictureInputs,
   removeCutWorktree,
 } from './versioning.js';
 
@@ -74,9 +76,12 @@ function emitLiveEvent(projectDir: string, ev: Omit<LiveRenderEvent, 'timestamp'
 export interface RunCutOptions {
   projectDir: string;
   mode?: RenderMode;
+  waitForSlot?: ()=>void;
+  frozenDraft?: string;
   message?: string;
   blenderClient?: BlenderClient;
   commit?: boolean;
+  previewEdit?: ReturnType<typeof readEdit>;
   outputOverride?: string;
   profile?: 'web' | 'prores' | 'dnxhr';
   cacheDirRoot?: string;
@@ -193,6 +198,12 @@ async function preflight(projectDir: string, timeline: Timeline) {
   const generated = new Set(timeline.textures.map(t => path.resolve(projectDir, t.outputPath)));
   const errors: string[] = [];
   const checked = new Set<string>();
+  for(const clip of [...video,...overlays]){
+    for(const dep of clip.deps??[]){
+      const p=path.resolve(projectDir,dep);
+      if(!generated.has(p)&&!fs.existsSync(p))errors.push(clip.id+' missing dependency '+dep);
+    }
+  }
   for (const input of [...video, ...overlays, ...timeline.textures, ...audio, ...timeline.cues]) {
     if ('dependsOnShotId' in input && input.dependsOnShotId) {
       if (!video.some(v => v.id === input.dependsOnShotId)) errors.push(input.id + ': unknown shot ' + input.dependsOnShotId);
@@ -262,6 +273,10 @@ export async function renderOrFetchShot(opts: {
   timeline: Timeline;
   mode: RenderMode;
   blender: BlenderClient;
+  events?: LocalEvent[];
+  master?:boolean;
+  anchors?:unknown;
+  masks?:unknown;
   clip: Timeline['tracks']['video'][number];
   hfResolutionOverride?: string;
 }): Promise<{ filePath: string; cacheHit: boolean; elapsedMs: number; hash: string }> {
@@ -278,8 +293,11 @@ export async function renderOrFetchShot(opts: {
   }
 
   const transparent = Boolean(clip.transparent);
+  const master=opts.master&&clip.type!=='manim';
   const samples = mode === 'draft' && clip.type === 'blender' ? Math.min(16, clip.samples ?? 16) : clip.samples;
   const { hash, dependencyFiles } = await computeShotCacheKey({
+    events: {events:opts.events,anchors:opts.anchors,masks:opts.masks,master:!!master,
+      hfResolution:clip.type==='hyperframes'?opts.hfResolutionOverride:undefined},
     shotId: clip.id,
     projectDir,
     sourcePath: clip.sourcePath,
@@ -322,7 +340,7 @@ export async function renderOrFetchShot(opts: {
   });
 
   const cacheDir = getCacheDir(cacheRoot);
-  const ext = transparent ? '.webm' : '.mp4';
+  const ext = master?'.mov':transparent ? '.webm' : '.mp4';
   const finalPath = path.join(cacheDir, `${hash}${ext}`);
   const tempPath = path.join(cacheDir, `.tmp_${hash}_${Date.now()}${ext}`);
 
@@ -337,21 +355,22 @@ export async function renderOrFetchShot(opts: {
         durationSec: clip.durationSec,
         transparent,
         mode,
+        events: opts.events,
         scene: clip.scene,
         projectDir,
       });
     } else if (clip.type === 'hyperframes') {
       const hfQuality = mode === 'final' ? 'delivery' : 'draft';
-      await hfRender(absSrc, {
+      await withComposition(projectDir,absSrc,{events:opts.events,anchors:opts.anchors,masks:opts.masks,fps,width,height},composition=>hfRender(composition, {
         outPath: tempPath,
         quality: hfQuality,
-        format: transparent ? 'webm' : 'mp4',
+        format: master?'mov':transparent ? 'webm' : 'mp4',
         transparent,
         fps,
         resolution: opts.hfResolutionOverride,
         startSec: clip.inSec,
         endSec: clip.outSec ?? (clip.inSec ? clip.inSec + clip.durationSec : undefined),
-      });
+      }));
     } else {
       const totalFrames = Math.max(1, Math.round(clip.durationSec * fps));
       const frameStart = clip.inSec !== undefined ? Math.max(1, Math.round(clip.inSec * fps) + 1) : 1;
@@ -359,6 +378,7 @@ export async function renderOrFetchShot(opts: {
       fs.mkdirSync(seqDir, { recursive: true });
 
       const rendered = await blender.render({
+        params: {events:opts.events??[],master:!!master},
         scriptPath: absSrc,
         shotId: clip.id,
         projectDir,
@@ -381,12 +401,14 @@ export async function renderOrFetchShot(opts: {
         throw Error('Incomplete Blender sequence for '+clip.id+': '+rendered.frame_count+' of '+totalFrames);
       }
       await pngSequenceToVideo({
-        frameDir: seqDir,
+        frameDir: seqDir,master,
         fps,
         outPath: tempPath,
         transparent,
         startNumber: frameStart,
       });
+      const masks=path.join(seqDir,'masks.json');
+      if(fs.existsSync(masks))fs.copyFileSync(masks,finalPath+'.masks.json');
       const boxes = path.join(seqDir,'picks.json');
       if(fs.existsSync(boxes)) fs.copyFileSync(boxes,finalPath+'.picks.json');
     }
@@ -418,7 +440,37 @@ export async function renderOrFetchShot(opts: {
   }
 }
 
-export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
+export async function runCut(opts:RunCutOptions):Promise<RunCutResult>{
+  return withRenderSlot(async()=>{
+    const root=path.resolve(opts.projectDir);
+    if(opts.previewEdit&&(opts.commit!==false||opts.mode!=='draft')) throw Error('Preview edits require uncommitted drafts');
+    if(opts.frozenDraft && opts.mode!=='draft')throw Error('Frozen submissions require draft mode');
+    let approvedHash:string|undefined;
+    if(opts.mode==='final'){
+      const draft=findLatestCut(root,['draft']);
+      if(!draft||changedPathsSinceCut(root,draft.hash).length) throw Error('Draft review required before final render');
+      const {width,height}=readEdit(root).timeline.project;
+      const resolution=(['1080p','4k'] as const).find(r=>{
+        const size=computeDeliverySize(width,height,r);
+        return width===size.width&&height===size.height;
+      });
+      if(!resolution)throw Error('Use deliver for a final size different from the design canvas');
+      approvedHash=requireApproval(root,draft.hash,resolution,opts.profile);
+    }
+    if(opts.commit===false&&!approvedHash)return renderSnapshot(opts);
+    if(approvedHash&&opts.commit===false)throw Error('Use deliver for an uncommitted final export');
+    const frozenHash=opts.frozenDraft??freezeCut(root,opts.message??'Snapshot for cut');
+    if(approvedHash)assertSamePictureInputs(root,approvedHash,frozenHash);
+    const tree=path.join(root,'.montage','tmp','cut-'+crypto.randomUUID());
+    createCutWorktree(root,frozenHash,tree);
+    try{
+      return await renderSnapshot({...opts,projectDir:tree,artifactRoot:root,frozenHash,
+        cacheDirRoot:opts.cacheDirRoot??root,audioCacheRoot:opts.audioCacheRoot??root});
+    }finally{removeCutWorktree(root,tree);}
+  },opts.waitForSlot);
+}
+
+async function renderSnapshot(opts:RunCutOptions & {artifactRoot?:string;frozenHash?:string;target?:{width:number;height:number}}):Promise<RunCutResult>{
   const totalStart = Date.now();
   const projectDir = path.resolve(opts.projectDir);
   const cacheRoot = opts.cacheDirRoot ? path.resolve(opts.cacheDirRoot) : projectDir;
@@ -426,19 +478,12 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
   const mode: RenderMode = opts.mode || 'draft';
   const blender = opts.blenderClient || sharedBlenderClient;
 
-  if (opts.commit !== false) {
-    ensureProjectGitRepo(projectDir);
-  }
-  const timelinePath = path.join(projectDir, 'timeline.json');
-  if (!fs.existsSync(timelinePath)) {
-    throw new Error(`timeline.json not found in ${projectDir}`);
-  }
-  const timeline = TimelineSchema.parse(JSON.parse(fs.readFileSync(timelinePath, 'utf8')));
-  const board = path.join(projectDir,'story.json');
-  if (fs.existsSync(board)) {
-    const story = StorySchema.parse(JSON.parse(fs.readFileSync(board,'utf8')));
-    timeline.tracks.video = planStory(timeline,story).video;
-  }
+  const edit=opts.previewEdit??readEdit(projectDir);
+  const timeline=structuredClone(edit.timeline);
+  const designSize=edit.timeline.project;
+  if(opts.target) Object.assign(timeline.project,{width:opts.target.width,height:opts.target.height});
+  for(const line of timeline.script?.lines??[]) await checkRecording(projectDir,line);
+  const artifactRoot=opts.artifactRoot??projectDir;
   const stageTimingsMs: Record<string, number> = {};
   const totalSteps = timeline.tracks.video.length + timeline.tracks.overlays.length + 2;
   let completedSteps = 0;
@@ -447,7 +492,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     opts.onProgress?.(completedSteps, totalSteps, msg);
   };
 
-  emitLiveEvent(projectDir, {
+  emitLiveEvent(artifactRoot, {
     type: 'cut_start',
     projectSlug: timeline.project.slug,
     stage: mode,
@@ -469,14 +514,14 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     const dependentTextures = (timeline.textures || []).filter((t) => Boolean(t.dependsOnShotId));
 
     for (const tex of standaloneTextures) {
-      emitLiveEvent(projectDir, {
+      emitLiveEvent(artifactRoot, {
         type: 'texture_start',
         projectSlug: timeline.project.slug,
         stage: 'texture',
         shotId: tex.id,
       });
       await renderTextureAsset(projectDir, cacheRoot, tex, timeline.project.fps, shotOutputs);
-      emitLiveEvent(projectDir, {
+      emitLiveEvent(artifactRoot, {
         type: 'texture_done',
         projectSlug: timeline.project.slug,
         stage: 'texture',
@@ -495,6 +540,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
         mode,
         blender,
         clip,
+        events: edit.events[clip.id],master:!!opts.profile&&opts.profile!=='web',
         hfResolutionOverride: opts.hfResolutionOverride,
       });
       shotOutputs.set(clip.id, res.filePath);
@@ -511,7 +557,24 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
 
     // 3. Render overlay clips
     const overlayOutputs = new Map<string, string>();
-    for (const ov of timeline.tracks.overlays) {
+    const renderOverlay=async(ov:Timeline['tracks']['overlays'][number])=>{
+      let anchors,masks;
+      if(ov.follow){
+        const s=edit.shots.find(s=>s.clipId===ov.follow!.shot);
+        const pick=shotOutputs.get(ov.follow.shot)+'.picks.json';
+        if(!s||ov.type!=='hyperframes'||!fs.existsSync(pick))throw Error('Missing tracked Blender shot for '+ov.id);
+        const boxes=JSON.parse(fs.readFileSync(pick,'utf8'));
+        const first=1+Math.round(((timeline.tracks.video.find(v=>v.id===s.clipId)?.inSec??0)+ov.startSec-s.startSec)*timeline.project.fps);
+        anchors=Array.from({length:Math.ceil(ov.durationSec*timeline.project.fps)},(_,i)=>
+          boxes[first+i]?.find((b:unknown[])=>b[0]===ov.follow!.entity)??null);
+        if(ov.follow.mask){
+          const file=shotOutputs.get(ov.follow.shot)+'.masks.json';
+          if(!fs.existsSync(file))throw Error('Enable scene montage_mask_width for '+ov.follow.shot);
+          const rows=JSON.parse(fs.readFileSync(file,'utf8'));
+          masks=anchors.map((_,i)=>rows[first+i]??null);
+        }
+        if(!anchors.some(Boolean))throw Error('No visible anchor for '+ov.follow.entity);
+      }
       if (ov.type === 'hyperframes' || ov.type === 'manim') {
         const res = await renderOrFetchShot({
           projectDir,
@@ -519,6 +582,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
           timeline,
           mode,
           blender,
+          anchors,masks,master:!!opts.profile&&opts.profile!=='web',
           clip: {
             id: ov.id,
             type: ov.type,
@@ -542,11 +606,20 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       }
       tickProgress(`Overlay ${ov.id}`);
     }
+    // Opt in to two workers after profiling. Serialize shared composition directories.
+    const ovs=timeline.tracks.overlays;
+    for(let i=0;i<ovs.length;){
+      const batch=process.env.MONTAGE_OVERLAY_WORKERS==='2'&&ovs[i+1]&&
+        path.resolve(projectDir,ovs[i].sourcePath)!==path.resolve(projectDir,ovs[i+1].sourcePath)?2:1;
+      const settled=await Promise.allSettled(ovs.slice(i,i+batch).map(renderOverlay));
+      for(const result of settled)if(result.status==='rejected')throw result.reason;
+      i+=batch;
+    }
     stageTimingsMs.shots_total_ms = Date.now() - shotsStart;
 
     // 4. Resolve audio tracks + cached BYOK cues
     const audioStart = Date.now();
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'audio_start',
       projectSlug: timeline.project.slug,
       stage: 'audio',
@@ -588,7 +661,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       }
     }
     stageTimingsMs.audio_ms = Date.now() - audioStart;
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'audio_done',
       projectSlug: timeline.project.slug,
       stage: 'audio',
@@ -598,7 +671,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
 
     // 5. FFmpeg multi-track compile
     const ffStart = Date.now();
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'ffmpeg_start',
       projectSlug: timeline.project.slug,
       stage: 'ffmpeg',
@@ -631,7 +704,8 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
 
     const size = mode === 'draft' ? draftSize(timeline.project.width, timeline.project.height) : timeline.project;
     const compiled = await compileTimelineToMp4({
-      designSize: timeline.project,
+      designSize,
+      stemDir:opts.outputOverride&&opts.profile&&opts.profile!=='web'?path.join(rawMp4+'.assets','stems'):undefined,
       profile: opts.profile,
       width: size.width,
       height: size.height,
@@ -650,13 +724,16 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
 
     stageTimingsMs.ffmpeg_ms = Date.now() - ffStart;
     stageTimingsMs.total_ms = Date.now() - totalStart;
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'ffmpeg_done',
       projectSlug: timeline.project.slug,
       stage: 'ffmpeg',
       elapsedMs: stageTimingsMs.ffmpeg_ms,
     });
     tickProgress('FFmpeg compile complete');
+
+    const mix=resolvedAudios.length?await measureMix(rawMp4):undefined;
+    if(timeline.script?.lines.length&&(!mix||mix.truePeakDb===null||mix.truePeakDb<=-90))throw Error('Silent linked mix');
 
     // 6. Git commit + immutable cut storage
     let manifest: CutManifest | null = null;
@@ -665,7 +742,8 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
     let finalFilmstrip = filmstripPaths;
 
     if (opts.commit !== false) {
-      manifest = commitCut(projectDir, {
+      manifest = commitCut(artifactRoot, {
+        frozenHash:opts.frozenHash,
         message: opts.message || `${mode}: render cut`,
         mode,
         durationSec: compiled.durationSec,
@@ -685,6 +763,13 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       fs.rmSync(tmpOutDir, { recursive: true, force: true });
     }
 
+    const editDir=opts.outputOverride?opts.outputOverride+'.assets':path.dirname(finalMp4);
+    writeEdit(editDir,edit);
+    for (const [i, shot] of edit.shots.entries()){
+      const masks=shotOutputs.get(shot.clipId)+'.masks.json';
+      if(fs.existsSync(masks))fs.copyFileSync(masks,path.join(editDir,'masks-'+i+'.json'));
+    }
+    if(mix)fs.writeFileSync(path.join(editDir,'mix.json'),JSON.stringify(mix,null,2));
     let review: RunCutResult['review'];
     if (mode === 'draft') {
       const start = Date.now();
@@ -705,7 +790,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       stageTimingsMs.total_ms = Date.now() - totalStart;
     }
 
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'cut_done',
       projectSlug: timeline.project.slug,
       stage: mode,
@@ -726,7 +811,7 @@ export async function runCut(opts: RunCutOptions): Promise<RunCutResult> {
       encoder: compiled.encoder,
     };
   } catch (err: any) {
-    emitLiveEvent(projectDir, {
+    emitLiveEvent(artifactRoot, {
       type: 'cut_error',
       projectSlug: timeline.project.slug,
       stage: mode,
@@ -764,7 +849,11 @@ export function computeDeliverySize(
   return { width: even(srcWidth * scale), height: even(srcHeight * scale), hfPreset: undefined };
 }
 
-export async function deliverCut(opts: {
+export async function deliverCut(opts: DeliveryOptions){
+  return withRenderSlot(()=>deliverSnapshot(opts),opts.waitForSlot);
+}
+interface DeliveryOptions {
+  waitForSlot?:()=>void;
   projectDir: string;
   cutHash: string;
   resolution?: '1080p' | '4k';
@@ -772,7 +861,8 @@ export async function deliverCut(opts: {
   onProgress?: RunCutOptions['onProgress'];
   outPath?: string;
   blenderClient?: BlenderClient;
-}): Promise<{
+}
+async function deliverSnapshot(opts:DeliveryOptions): Promise<{
   outPath: string;
   probe: Awaited<ReturnType<typeof probeMedia>>;
   stageTimingsMs: Record<string, number>;
@@ -782,16 +872,20 @@ export async function deliverCut(opts: {
   const projectDir = path.resolve(opts.projectDir);
   const resPreset = opts.resolution || '1080p';
   const worktreeDir = path.join(projectDir, '.montage', 'tmp', `deliver_${Date.now()}`);
-  const resolvedHash = createCutWorktree(projectDir, opts.cutHash, worktreeDir);
+  const approved=requireApproval(projectDir,opts.cutHash,resPreset,opts.profile);
+  const resolvedHash = createCutWorktree(projectDir, approved, worktreeDir);
 
   try {
-    const tlPath = path.join(worktreeDir, 'timeline.json');
-    const tl = TimelineSchema.parse(JSON.parse(fs.readFileSync(tlPath, 'utf8')));
+    const edit=readEdit(worktreeDir);
+    const tl=edit.timeline;
     const target = computeDeliverySize(tl.project.width, tl.project.height, resPreset);
-    tl.project.width = target.width;
-    tl.project.height = target.height;
-    const hfResPreset = target.hfPreset;
-    fs.writeFileSync(tlPath, JSON.stringify(tl, null, 2), 'utf8');
+    const hfResPreset=target.hfPreset;
+    const approvedEditPath=path.join(projectDir,'.montage/cuts',approved,'edit.json');
+    if(fs.existsSync(approvedEditPath)){
+      const prior=JSON.parse(fs.readFileSync(approvedEditPath,'utf8'));
+      if(JSON.stringify([prior.shots,prior.events,prior.words])!==JSON.stringify([edit.shots,edit.events,edit.words]))
+        throw Error('Resolved timing has changed. Review a new draft before delivery.');
+    }
 
     const deliveriesDir = path.join(projectDir, 'deliveries');
     fs.mkdirSync(deliveriesDir, { recursive: true });
@@ -801,7 +895,8 @@ export async function deliverCut(opts: {
       ? path.resolve(opts.outPath)
       : path.join(deliveriesDir, `${tl.project.slug}_${resolvedHash}_${resPreset}${ext}`);
 
-    const res = await runCut({
+    const res = await renderSnapshot({
+      target,artifactRoot:projectDir,
       projectDir: worktreeDir,
       mode: 'final',
       commit: false,
@@ -815,10 +910,11 @@ export async function deliverCut(opts: {
     });
     const probe = await probeMedia(res.mp4Path);
     if (probe.width !== target.width || probe.height !== target.height || Math.abs(probe.fps - tl.project.fps) > .01 ||
-        Math.abs(probe.durationSec - computeTimelineLayout(tl).totalDurationSec) > Math.max(.15, 2 / tl.project.fps) ||
+        Math.abs(probe.durationSec - edit.totalDurationSec) > Math.max(.15, 2 / tl.project.fps) ||
         ((tl.tracks.audio.length || tl.cues.length) && !probe.hasAudio)) {
       throw new Error('Delivery validation failed: ' + JSON.stringify(probe));
     }
+    fs.writeFileSync(res.mp4Path+'.assets/delivery.json',JSON.stringify({sha256:fileDigest(res.mp4Path),hash:approved,resolution:resPreset,profile:opts.profile??'web',locale:tl.script?.locale,probe},null,2));
     return {
       outPath: res.mp4Path,
       probe,

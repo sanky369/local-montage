@@ -64,6 +64,7 @@ export function registerAudioTools(server: McpServer): void {
         slug: z.string(),
         kind: z.enum(['voice', 'sfx', 'music']),
         prompt: z.string().min(1),
+        timing:z.boolean().optional().describe('Request character alignment with ElevenLabs voice'),
         voiceId: z.string().optional(),
         durationSec: z.number().positive().optional(),
         provider: z.enum(['elevenlabs', 'fal']).optional(),
@@ -77,7 +78,7 @@ export function registerAudioTools(server: McpServer): void {
           projectDir: dir,
           kind: args.kind,
           prompt: args.prompt,
-          voiceId: args.voiceId,
+          voiceId: args.voiceId,timing:args.timing,
           durationSec: args.durationSec,
           provider: args.provider,
         });

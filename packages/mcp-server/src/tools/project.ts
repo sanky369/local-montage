@@ -1,3 +1,4 @@
+import {resolveEdit} from '@local-montage/compositor';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -355,6 +356,7 @@ export function registerProjectTools(server: McpServer): void {
           project: config,
         };
         const parsed = TimelineSchema.parse(merged);
+        resolveEdit(parsed);
 
         // Validate referenced shot_mp4 dependsOnShotId & unique clip ids
         const videoIds = new Set(parsed.tracks.video.map((v) => v.id));

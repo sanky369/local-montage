@@ -18,6 +18,21 @@ export interface TranscriptWord {
   end: number;
 }
 
+export function alignmentWords(alignment:{characters:string[];character_start_times_seconds:number[];character_end_times_seconds:number[]}):TranscriptWord[]{
+  const {characters,character_start_times_seconds:starts,character_end_times_seconds:ends}=alignment;
+  if(!characters.length||characters.length!==starts.length||starts.length!==ends.length)throw Error('Invalid character alignment');
+  const words:TranscriptWord[]=[];
+  let current:TranscriptWord|undefined;
+  characters.forEach((char,i)=>{
+    if(!Number.isFinite(starts[i])||!Number.isFinite(ends[i])||starts[i]<0||ends[i]<starts[i])throw Error('Invalid character timing');
+    if(!char.trim()){current=undefined;return;}
+    if(!current){current={word:'',start:starts[i],end:ends[i]};words.push(current);}
+    current.word+=char;
+    current.end=ends[i];
+  });
+  return words;
+}
+
 export interface TranscriptionResult {
   engine: 'faster-whisper' | 'whisper' | 'hyperframes';
   text: string;
@@ -173,6 +188,7 @@ export function searchLocalSfx(query: string, projectDir?: string): LocalSfxMatc
 }
 
 export interface GenerateAudioInput {
+  timing?:boolean;
   projectDir: string;
   audioCacheRoot?: string;
   kind: 'voice' | 'sfx' | 'music';
@@ -183,6 +199,7 @@ export interface GenerateAudioInput {
 }
 
 export interface GenerateAudioResult {
+  alignmentPath?:string;
   ok: boolean;
   cached?: boolean;
   provider?: string;
@@ -236,6 +253,7 @@ export async function generateAudioAsset(input: GenerateAudioInput): Promise<Gen
     .createHash('sha256')
     .update(
       JSON.stringify({
+        timing: input.timing||undefined,
         provider: chosenProvider,
         kind: input.kind,
         prompt: input.prompt,
@@ -247,21 +265,23 @@ export async function generateAudioAsset(input: GenerateAudioInput): Promise<Gen
     .slice(0, 24);
 
   const outPath = path.join(cacheDir, `${input.kind}_${keyHash}.mp3`);
-  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
-    return { ok: true, cached: true, provider: chosenProvider, filePath: outPath };
+  const timing=input.timing&&input.kind==='voice'&&chosenProvider==='elevenlabs';
+  const alignmentPath=timing?outPath+'.alignment.json':undefined;
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0 && (!alignmentPath||fs.existsSync(alignmentPath))) {
+    return { ok: true, cached: true, provider: chosenProvider, filePath: outPath,alignmentPath };
   }
 
   if (chosenProvider === 'elevenlabs' && elevenKey) {
     if (input.kind === 'voice') {
       const voiceId = input.voiceId || 'JBFqnCBsd6RMkjVDRZzb';
       const res = await fetchWithTimeout(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}${timing?'/with-timestamps':''}`,
         {
           method: 'POST',
           headers: {
             'xi-api-key': elevenKey,
             'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
+            Accept: timing?'application/json':'audio/mpeg',
           },
           body: JSON.stringify({
             text: input.prompt,
@@ -272,8 +292,15 @@ export async function generateAudioAsset(input: GenerateAudioInput): Promise<Gen
       if (!res.ok) {
         return { ok: false, provider: 'elevenlabs', message: `ElevenLabs TTS failed (${res.status}): ${await res.text()}` };
       }
-      fs.writeFileSync(outPath, Buffer.from(await res.arrayBuffer()));
-      return { ok: true, cached: false, provider: 'elevenlabs', filePath: outPath };
+      if(alignmentPath){
+        const body=await res.json() as {audio_base64:string;alignment:Parameters<typeof alignmentWords>[0];normalized_alignment:unknown};
+        const bytes=Buffer.from(body.audio_base64,'base64');
+        if(!bytes.length||!body.alignment)throw Error('Missing speech audio or alignment');
+        fs.writeFileSync(alignmentPath,JSON.stringify({sha256:crypto.createHash('sha256').update(bytes).digest('hex'),
+          words:alignmentWords(body.alignment),alignment:body.alignment,normalized_alignment:body.normalized_alignment}));
+        fs.writeFileSync(outPath,bytes);
+      }else fs.writeFileSync(outPath, Buffer.from(await res.arrayBuffer()));
+      return { ok: true, cached: false, provider: 'elevenlabs', filePath: outPath,alignmentPath };
     }
 
     if (input.kind === 'sfx') {

@@ -2,8 +2,8 @@ import React, {useEffect, useState} from 'react';
 import type {Story} from '@local-montage/shared';
 
 type Shot = Story['shots'][number];
-type Data = {story:Story, revision:string, warnings:string[], qa?:{
-  sheets:string[], shots:{clipId:string,start:number,sheet:number,row:number,frames:number[]}[], findings:{clipId:string,first:number,last:number,kind:string}[]
+type Data = {cutEdit?:{shots:{clipId:string;startSec:number}[];events:Record<string,{id:string;sec:number}[]>;timeline:{script?:{lines:{shot:string;text:string}[]}}},story:Story, revision:string, warnings:string[], qa?:{
+  advisories?:{clipId:string;first:number;last:number;kind:string;detail:string}[],sheets:string[], shots:{clipId:string,start:number,sheet:number,row:number,frames:number[]}[], findings:{clipId:string,first:number,last:number,kind:string}[]
 }, picks:{clipId:string,startSec:number,endSec:number,first:number,boxes:Record<number,[string,number,number,number,number,number][]>}[]};
 type Props = {url:string, fps:number, seek:(sec:number)=>void, point?:{x:number,y:number,time:number}};
 
@@ -84,6 +84,9 @@ export function Board({url,fps,seek,point}:Props) {
       </select></label>
       {shot.beats.map((b,i)=><button key={i} disabled={!preview} className="block text-cyan-300" onClick={()=>seek((preview?.start??0)/fps+b.sec)}>
         +{b.sec.toFixed(2)}s · {b.action}</button>)}
+      {data.cutEdit?.timeline.script?.lines.filter(l=>l.shot===shot.id).map(l=><p key={l.shot}>Recorded line · {l.text}</p>)}
+      {data.cutEdit?.events[shot.id]?.map(e=><button className="block text-cyan-300" key={e.id}
+        onClick={()=>seek((data.cutEdit?.shots.find(s=>s.clipId===shot.id)?.startSec??0)+e.sec)}>{e.id} · +{e.sec.toFixed(2)}s</button>)}
       <label>Transcript draft<textarea className={input} value={shot.transcript} onChange={e=>edit({transcript:e.target.value})}/></label>
       <select className={input} aria-label="Take" value={shot.take} onChange={e=>edit({take:Number(e.target.value)})}>
         {shot.takes.map((t,i)=><option key={i} value={i}>Take {i+1} · {t}</option>)}</select>
@@ -98,6 +101,8 @@ export function Board({url,fps,seek,point}:Props) {
       <p role="status">{status}</p>
       {data.warnings.map((w,i)=><p key={i} className="text-amber-200">{w}</p>)}
       <h3>Cut review · {qa?qa.findings.length+' flags':'No scan'}</h3>
+      {qa?.advisories?.map((a,i)=><button key={'tip'+i} title={a.detail} className="block text-sky-200"
+        onClick={()=>seek(a.first/fps)}>{a.clipId} · {a.kind} · {(a.first/fps).toFixed(2)}s</button>)}
       {qa?.findings.map((f,i)=><button key={i} className="block text-amber-200" onClick={()=>seek(f.first/fps)}>
         {f.clipId} · {f.kind} · {f.first}–{f.last}</button>)}
     </div>

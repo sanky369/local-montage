@@ -1,3 +1,4 @@
+import {resolveEdit} from './edit.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -396,11 +397,9 @@ export function versionBlame(
   } catch {
     timelineRaw = fs.readFileSync(path.join(projectDir, 'timeline.json'), 'utf8');
   }
-  const timeline = TimelineSchema.parse(JSON.parse(timelineRaw));
-  if (git(projectDir, ['ls-tree','--name-only',hash,'--','story.json'])) {
-    const story = StorySchema.parse(JSON.parse(git(projectDir, ['show',hash+':story.json'])));
-    timeline.tracks.video = planStory(timeline,story).video;
-  }
+  const story=git(projectDir,['ls-tree','--name-only',hash,'--','story.json'])?
+    StorySchema.parse(JSON.parse(git(projectDir,['show',hash+':story.json']))):undefined;
+  const {timeline}=resolveEdit(TimelineSchema.parse(JSON.parse(timelineRaw)),story);
   const layout = computeTimelineLayout(timeline);
 
   const matches: Array<{
@@ -479,4 +478,9 @@ export function removeCutWorktree(projectDir: string, worktreeDir: string): void
       // ignore
     }
   }
+}
+
+export function assertSamePictureInputs(dir:string,a:string,b:string){
+  const changes=git(dir,['diff','--name-only',validateGitRef(a),validateGitRef(b),'--','.',':(exclude).montage']);
+  if(changes)throw Error('Inputs changed during final submission. Review a new draft: '+changes);
 }
