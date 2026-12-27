@@ -138,7 +138,7 @@ export function registerTemplateTools(server: McpServer): void {
   server.registerTool(
     'template_list',
     {
-      description: 'List saved reusable design themes / series templates (colors, typography, Blender lookdev, overlays, voice, scripting style, and shared assets).',
+      description: 'For explicit requests and established series only. List saved reusable design themes / series templates (colors, typography, Blender lookdev, overlays, voice, scripting style, and shared assets).',
       inputSchema: z.object({}),
     },
     async () => {

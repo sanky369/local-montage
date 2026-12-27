@@ -138,7 +138,7 @@ The scan checks downscaled frames for near-black or near-white images and large 
 
 ### Design Themes & Series Templates
 
-After a rough `draft` or final `1080p`/`4K` cut is approved, the agent will offer to save the film's visual identity (presentation/scripting style, palette, fonts, Blender lookdev/helpers, overlay conventions, and voice/audio choices) as a reusable template under `templates/<slug>/` (gitignored locally). Future projects can inherit a saved theme via `project_create(..., template="<slug>")`.
+After a rough `draft` or final `1080p`/`4K` cut is approved, the agent will offer to save the film's visual identity (presentation/scripting style, palette, fonts, Blender lookdev/helpers, overlay conventions, and voice/audio choices) as a reusable template under `templates/<slug>/` (gitignored locally). New films start with three subject-specific concepts and a comparison with recent work via `direction_review`. Record a custom choice via `project_create(..., direction=...)`. Only explicit requests and confirmed series continuations inherit a saved theme via `project_create(..., template="<slug>")`.
 
 ## License
 

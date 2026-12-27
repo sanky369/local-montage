@@ -28,15 +28,60 @@ import {
   resolveExistingProjectDir,
 } from '../helpers.js';
 
+const detail = z.string().trim().min(1).max(800);
+const direction = z.object({
+  concept: detail, setting: detail, palette: detail, typography: detail,
+  materials: detail, lighting: detail, camera: detail, motion: detail, sound: detail,
+  demonstration: detail, rationale: detail,
+});
+type Direction = z.infer<typeof direction>;
+const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function recentDirections() {
+  const recent = [];
+  for (const entry of fs.readdirSync(getProjectsRoot(), {withFileTypes:true})) {
+    if (!entry.isDirectory()) continue;
+    const dir = getProjectDir(entry.name);
+    const config = path.join(dir,'project.json');
+    if (!fs.existsSync(config)) continue;
+    try {
+      const project = readProjectConfig(dir);
+      const file = path.join(dir,'direction.json');
+      const look = fs.existsSync(file) ? direction.parse(JSON.parse(fs.readFileSync(file,'utf8'))) : undefined;
+      recent.push({slug:entry.name,template:project.template,look,
+        updated:fs.statSync(look ? file : config).mtimeMs,
+        plan:fs.existsSync(path.join(dir,'PLAN.md'))?path.join(dir,'PLAN.md'):undefined});
+    } catch {
+      recent.push({slug:entry.name, updated:0, look:undefined, warning:'Inspect project manually'});
+    }
+  }
+  return recent.sort((a,b)=>b.updated-a.updated).slice(0,8);
+}
+
 export function registerProjectTools(server: McpServer): void {
+  server.registerTool('direction_review',{
+    description:'Review three original concepts for an open film brief against recent local productions. Inspect the suggested overlaps before recommending a look. No template is applied.',
+    inputSchema:z.object({concepts:z.array(direction).length(3)}),
+  },async ({concepts})=>{
+    const recent=recentDirections();
+    const comparisons=concepts.map((candidate,i)=>{
+      const others=[...recent,...concepts.slice(0,i).map((look,j)=>({slug:'candidate '+(j+1),look}))];
+      return {concept:candidate.concept,overlaps:others.flatMap(({slug,look})=>{
+        if(!look)return [];
+        const fields=(Object.keys(candidate) as (keyof Direction)[]).filter(k=>normalize(candidate[k])===normalize(look[k]));
+        return fields.length?[{slug,fields}]:[];
+      })};
+    });
+    return okResult({ok:true,recent,comparisons,guide:'Exact field matches only. Compare the actual staging, motion and frames too. Keep explicit user choices.'});
+  });
   server.registerTool(
     'project_create',
     {
-      description: 'Create a new local-montage film project initialized as a Git repo with default timeline.json, optionally inheriting a saved design theme template.',
+      description: 'Create a new local-montage film project initialized as a Git repo with default timeline.json, using original art direction by default. Inherit a template only on explicit request or confirmed series continuation.',
       inputSchema: z.object({
         slug: z.string().regex(/^[a-zA-Z0-9_-]+$/).describe('URL-safe project folder slug'),
         title: z.string().min(1),
-        template: z.string().optional().describe('Optional saved theme template slug to inherit format, shared assets, and visual/audio/scripting style'),
+        direction: direction.optional().describe('Selected subject-specific design for a new standalone production.'),
+        template: z.string().min(1).optional().describe('Only for an explicitly requested template or confirmed series continuation.'),
         aspect: AspectRatioSchema.optional(),
         fps: z.number().int().min(1).max(120).optional(),
         width: z.number().int().positive().optional(),
@@ -47,6 +92,7 @@ export function registerProjectTools(server: McpServer): void {
     async (args) => {
       const t0 = Date.now();
       try {
+        if(args.template && args.direction) throw Error('Choose either an original direction or a template.');
         assertValidSlug(args.slug);
         const projectDir = getProjectDir(args.slug);
         if (fs.existsSync(path.join(projectDir, 'project.json'))) {
@@ -140,6 +186,7 @@ export function registerProjectTools(server: McpServer): void {
         fs.writeFileSync(path.join(projectDir, 'timeline.json'), JSON.stringify(timeline, null, 2), 'utf8');
         fs.writeFileSync(path.join(projectDir, '.montage', 'notes.json'), '[]\n', 'utf8');
 
+        if (args.direction) fs.writeFileSync(path.join(projectDir,'direction.json'), JSON.stringify(args.direction,null,2)+'\n');
         ensureProjectGitRepo(projectDir);
 
         return okResult({
@@ -147,6 +194,7 @@ export function registerProjectTools(server: McpServer): void {
           project: config,
           projectDir,
           studioUrl: `${getStudioUrl()}/?project=${encodeURIComponent(config.slug)}`,
+          artDirection: args.direction ?? (tpl ? {template:tpl.slug} : {mode:'original',next:'Develop three subject-specific concepts for an open brief and run direction_review.'}),
           appliedTemplate: tpl
             ? {
                 slug: tpl.slug,

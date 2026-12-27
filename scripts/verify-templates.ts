@@ -63,6 +63,24 @@ async function main() {
       }),
     );
     assert.equal(createSrc.ok, true);
+    assert.equal(createSrc.artDirection.mode, 'original');
+    assert.equal(createSrc.project.template, undefined);
+    const concept = {
+      concept:'Counter', setting:'Restaurant', palette:'Tomato', typography:'Painted',
+      materials:'Cardboard', lighting:'Daylight', camera:'Tracking', motion:'Hinges',
+      sound:'Rustle', demonstration:'Open boxes', rationale:'Show physical size',
+    };
+    const review = parseJsonText(await client.callTool({
+      name:'direction_review',
+      arguments:{concepts:[concept,{...concept,concept:'Arcade'}, {...concept,concept:'Picnic'}]},
+    }));
+    assert.equal(review.comparisons.length,3);
+    assert(review.comparisons[1].overlaps.some((m:any)=>m.slug==='candidate 1' && m.fields.includes('camera')));
+    const conflict = await client.callTool({name:'project_create', arguments:{
+      title:'Conflict',slug:DEST_SLUG,template:TPL_SLUG,direction:concept,
+    }});
+    assert(conflict.isError);
+    assert(!fs.existsSync(DEST_DIR));
 
     await client.callTool({
       name: 'asset_import',
@@ -230,7 +248,7 @@ async function main() {
         },
       }),
     );
-    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.ok, true, JSON.stringify(saveRes));
     assert.equal(saveRes.filesSaved, 3);
     assert.equal(saveRes.hasPreview, true);
 
